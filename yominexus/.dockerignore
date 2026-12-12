@@ -1,0 +1,6 @@
+*
+!*.py
+!*.js
+!*.css
+!locales/
+!locales/**

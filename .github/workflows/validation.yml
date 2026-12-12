@@ -1,0 +1,41 @@
+name: Validation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Python and HTTP security tests
+        working-directory: yominexus
+        run: python -B -m unittest discover -p 'test_*.py'
+      - name: Reader, search and mobile navigation tests
+        run: node --test yominexus/test_menu_layout.mjs yominexus/test_request_search.mjs yominexus/test_module_keyboard.mjs yominexus/test_request_cards.mjs yominexus/test_book_titles.mjs yominexus/test_webtoon_reader.mjs yominexus/test_series_progress.mjs
+      - name: Validate new installation files
+        working-directory: yominexus
+        run: |
+          for script in prepare.sh check-storage.sh install-connector.sh; do sh -n "$script"; done
+          python -m py_compile enable-komf.py
+          docker compose --env-file .env.example -f compose.yaml -f compose.publication.yaml -f compose.stack.yaml config -q
+      - name: Build container
+        run: docker build -t yominexus:validation yominexus
+
+      - name: Smoke test isolated container
+        run: |
+          secret_file=$(mktemp)
+          printf '%s' 'smoke-test-only-password' > "$secret_file"
+          chmod 644 "$secret_file"
+          trap 'docker logs manga-smoke; docker rm -f manga-smoke; rm -f "$secret_file"' EXIT
+          docker run -d --name manga-smoke --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /data:uid=65532,gid=65532 --mount "type=bind,source=$secret_file,target=/run/secrets/admin_password,readonly" yominexus:validation
+          for attempt in $(seq 1 15); do
+            if docker exec manga-smoke python -c "import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=2))['service']=='yominexus'"; then exit 0; fi
+            sleep 1
+          done
+          exit 1

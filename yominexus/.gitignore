@@ -1,0 +1,4 @@
+admin-password.txt
+*.sqlite*
+__pycache__/
+.env

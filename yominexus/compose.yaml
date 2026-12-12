@@ -1,0 +1,20 @@
+services:
+  yominexus:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:9187:8080"
+    volumes:
+      - settings:/data
+    secrets:
+      - admin_password
+
+secrets:
+  admin_password:
+    file: ./admin-password.txt
+
+volumes:
+  settings:

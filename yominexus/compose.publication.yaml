@@ -1,0 +1,17 @@
+# Use alongside compose.yaml for downloads, webtoons and volume assembly.
+services:
+  yominexus:
+    environment:
+      MANGA_PUBLICATION_ROOT: /publication
+      MANGA_ASSEMBLY_SOURCES: /publication/mangas
+      MANGA_ASSEMBLY_OUTPUT: /publication/lecture
+      MANGA_ASSEMBLY_KOMGA_ROOT: ${KOMGA_MANGA_PATH:-/manga}
+      MANGA_ASSEMBLY_JELLYFIN_ROOT: ${JELLYFIN_MANGA_PATH:-/manga}
+    group_add:
+      - "${MEDIA_GID:?Set MEDIA_GID to the shared media group ID}"
+    volumes:
+      - type: bind
+        source: ${MEDIA_ROOT:?Set MEDIA_ROOT to the shared media directory}
+        target: /publication
+        bind:
+          create_host_path: false
