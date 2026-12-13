@@ -1,5 +1,6 @@
 FROM python:3.13-slim
 WORKDIR /app
+RUN pip install --no-cache-dir --only-binary=:all: Pillow==13.0.0
 COPY i18n.py ./
 COPY locales ./locales
 RUN mkdir /data && chown 65532:65532 /data

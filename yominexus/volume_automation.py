@@ -13,8 +13,9 @@ from html import escape
 from zipfile import ZipFile, BadZipFile
 from xml.etree import ElementTree
 import tome_jobs
+import chapter_retirement
 import work_identity
-from requests_manager import (LONG_UNIT_PAGES, related_series_requests, registered_chapters, series_target, native_volume_number,
+from requests_manager import (review_page_count, LONG_UNIT_PAGES, related_series_requests, registered_chapters, series_target, native_volume_number,
                               downloaded_series_folder, chapter_archive_index, chapter_archive_matches,
                               native_volumes, verified_volume_units)
 from volume_workflow import number, display_volumes, chapter_ranges, unknown_volume
@@ -228,11 +229,11 @@ def chapter_unit_review(units):
             continue  # The existing input validator handles missing files.
         try:
             with ZipFile(path) as archive:
-                pages = sum(not entry.is_dir() and Path(entry.filename).suffix.lower() in
-                            {'.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif', '.bmp'}
-                            for entry in archive.infolist())
+                files = chapter_retirement.pages_of(archive)
+                pages = review_page_count(archive, files)
             if pages >= LONG_UNIT_PAGES:
-                review.append(dict(file=unit['file'], pages=pages, reason=_l('Unité longue annoncée comme chapitre : vérifier sa nature avant assemblage.')))
+                review.append(dict(file=unit['file'], pages=len(files), estimated_pages=pages,
+                                   reason=_l('Unité longue annoncée comme chapitre : vérifier sa nature avant assemblage.')))
         except (OSError, BadZipFile):
             review.append(dict(file=unit['file'], reason=_l('Archive à vérifier avant assemblage.')))
     return review
@@ -564,11 +565,11 @@ def prepare(manager, item, force=False):
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 17 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if not force and cached.get('version') == 18 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=17, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=18, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -589,6 +590,9 @@ def prepare(manager, item, force=False):
                 plan['long_units'] = review
                 plan['detail'] = _l('Fichiers longs détectés avant découpage. Vérifiez les tomes déjà complets dans la fiche.')
                 if len(review) == len(units):
+                    plan['native_candidates'] = len(units)
+                    if any(c['estimated_pages'] > c['pages'] for c in review):
+                        plan['detail'] = _l('Doubles pages probables. Vérifiez les couvertures puis choisissez « Importer des tomes déjà complets ».')
                     return save(manager, item, plan)
                 warnings.append(plan['detail'])
     if not selected_non_native and plan['native_volumes']:
@@ -860,7 +864,9 @@ def panel(manager, item, csrf, show_volumes=True):
         body += '</ul></details>'
         assigned = {n for row in plan.get('volumes', []) for n in row['chapters']}
         unassigned = set(plan.get('downloaded_numbers', [])) - assigned
-        if unassigned and show_volumes:
+        if plan.get('native_candidates'):
+            body += '<p>'+esc(_l('{count} tomes possibles à confirmer.').format(count=plan['native_candidates']))+'</p>'
+        elif unassigned and show_volumes:
             body += '<p>' + str(len(unassigned)) + _l(' chapitre(s) téléchargé(s), non réparti(s) dans le découpage : ') + esc(chapter_ranges(unassigned)) + '.</p>'
         if plan.get('reference', {}).get('url'):
             body += _l('<details><summary>Référence des sommaires · ') + esc(_l('Wikipédia') if plan['reference'].get('name') == 'Wikipédia' else plan['reference'].get('name', _l('Référence'))) + '</summary><a target="_blank" rel="noopener noreferrer" href="' + esc(plan['reference']['url']) + _l('">Voir la référence</a><p>Édition et numérotation à vérifier avant validation.</p></details>')

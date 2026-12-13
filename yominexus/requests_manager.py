@@ -274,6 +274,36 @@ def chapter_availability(database, item, coverage, catalogue):
 LONG_UNIT_PAGES = 120
 
 
+def review_page_count(archive, pages):
+    """Estimate only for the review gate. Never split, reorder or rewrite images."""
+    count = len(pages)
+    if count < 70 or count >= LONG_UNIT_PAGES:
+        return count
+    from io import BytesIO
+    from PIL import Image
+
+    def ratio(index):
+        # Pillow needs the whole WebP/AVIF container even for dimensions.
+        with archive.open(pages[index]) as stream:
+            header = stream.read(65536)
+            if header[8:12] == b'WEBP' or header[4:8] == b'ftyp':
+                if pages[index].file_size > 4 * 1024**2:
+                    return 0
+                header += stream.read(4 * 1024**2 - len(header))
+        with Image.open(BytesIO(header), formats=['JPEG','PNG','WEBP','AVIF']) as image:
+            return image.width / max(image.height, 1)
+
+    try:
+        if not 0.48 <= ratio(0) <= 0.88:
+            return count
+        spreads = sum(1.05 <= ratio(i * (count - 1) // 10) <= 1.8 for i in range(1,10))
+        if spreads >= 8:
+            return count + (count - 1) * spreads // 9
+    except (OSError, ValueError, Image.DecompressionBombError, SyntaxError):
+        pass
+    return count
+
+
 def mixed_units(units):
     """Suggest a subset only. A page count never authorizes a native import."""
     long = sorted((n, pages) for n, pages in units if pages >= LONG_UNIT_PAGES)
@@ -307,7 +337,7 @@ def native_preview(database, row):
             if number != int(number):
                 return None
             with ZipFile(path) as archive:
-                units.append((int(number), len(chapter_retirement.pages_of(archive))))
+                units.append((int(number), review_page_count(archive, chapter_retirement.pages_of(archive))))
         except (OSError, BadZipFile, InvalidOperation, ValueError):
             return None
     return mixed_units(units) if len(units) == len(scope) else None
@@ -1253,13 +1283,14 @@ class Manager:
             source = matches[0]
             with ZipFile(source) as archive:
                 pages = chapter_retirement.pages_of(archive)
+                estimate = review_page_count(archive, pages)
                 if not pages or sum(entry.file_size for entry in archive.infolist()) > 2 * 1024**3 or archive.testzip() is not None:
                     raise ValueError(f"{_l('Archive non valide pour le tome ')}{volume}.")
             with source.open('rb') as original:
                 digest = hashlib.file_digest(original, 'sha256').hexdigest()
             records.append((row['server'], row['manga_id'], chapter['id'], volume, source.name, digest))
             numbers.add(number)
-            counts.append((volume,len(pages)))
+            counts.append((volume,estimate))
         if len(records) != len(selected):
             raise ValueError(_l('Tous les fichiers de la demande doivent être téléchargés et vérifiables.'))
         proposal = mixed_units(counts)

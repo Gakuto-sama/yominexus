@@ -54,3 +54,22 @@ class MixedTests(unittest.TestCase):
         self.assertEqual(rm.native_volumes(m.database,item),[1,2])
         self.assertEqual(len(rm.registered_chapters(m.database,item)),1)
         self.assertTrue((reading/item['title']/'Chapitre 374.cbz').samefile(folder/'Chapitre 374.cbz'))
+
+    def test_double_pages_only_trigger_review_with_portrait_cover_and_consistent_spreads(self):
+        from PIL import Image
+        from io import BytesIO
+        def page(size):
+            stream = BytesIO()
+            Image.effect_noise(size, 90).convert('RGB').save(stream,'WEBP',lossless=True)
+            return stream.getvalue()
+        portrait,spread = page((260,400)),page((512,400))
+        for first,inside,n,expected in [(portrait,spread,90,True),(portrait,portrait,105,False),
+                                        (spread,spread,95,False),(portrait,spread,25,False),
+                                        (portrait,b'bad',94,False)]:
+            data=BytesIO()
+            with ZipFile(data,'w') as archive:
+                for i in range(n):
+                    archive.writestr(f'{i:03}.jpg',inside if i else first)
+            with ZipFile(data) as archive:
+                estimate=rm.review_page_count(archive,archive.infolist())
+                self.assertEqual(estimate >= rm.LONG_UNIT_PAGES,expected)
