@@ -1,4 +1,10 @@
 {
+  "Tailles hétérogènes. Vérifiez les fichiers avant tout import groupé.": "File lengths vary. Review the files before importing them together.",
+  "Lot mixte détecté. Rouvrez la fiche et vérifiez les tomes proposés.": "Mixed batch detected. Reopen the series and review the proposed volumes.",
+  "Fichiers longs détectés avant découpage. Vérifiez les tomes déjà complets dans la fiche.": "Long files detected before chapter grouping. Check for complete volumes on the series page.",
+  "Lot mixte possible. Vérifiez les tomes déjà complets avant de regrouper les chapitres.": "Possible mixed batch. Check for complete volumes before grouping chapters.",
+  " fichiers proposés sont des tomes complets et que leurs numéros correspondent.": " proposed files are complete volumes and their numbers match.",
+  "Lot mixte possible. Tomes proposés de {first} à {last} ({minimum} pages minimum). Les {rest} fichiers de {start} à {end} resteront des chapitres ({maximum} pages maximum).": "Possible mixed batch. Proposed volumes {first} to {last} (at least {minimum} pages each). The {rest} files from {start} to {end} will remain chapters (at most {maximum} pages each).",
   "Dossier fournisseur absent ou ambigu.": "The source folder is missing or matches more than one folder.",
   "Sommaire enregistré différent": "The saved chapter list differs",
   "Chapitres hors sommaire à vérifier :": "Review chapters missing from the chapter list:",

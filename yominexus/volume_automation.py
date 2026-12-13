@@ -14,7 +14,7 @@ from zipfile import ZipFile, BadZipFile
 from xml.etree import ElementTree
 import tome_jobs
 import work_identity
-from requests_manager import (related_series_requests, registered_chapters, series_target, native_volume_number,
+from requests_manager import (LONG_UNIT_PAGES, related_series_requests, registered_chapters, series_target, native_volume_number,
                               downloaded_series_folder, chapter_archive_index, chapter_archive_matches,
                               native_volumes, verified_volume_units)
 from volume_workflow import number, display_volumes, chapter_ranges, unknown_volume
@@ -231,7 +231,7 @@ def chapter_unit_review(units):
                 pages = sum(not entry.is_dir() and Path(entry.filename).suffix.lower() in
                             {'.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif', '.bmp'}
                             for entry in archive.infolist())
-            if pages >= 120:
+            if pages >= LONG_UNIT_PAGES:
                 review.append(dict(file=unit['file'], pages=pages, reason=_l('Unité longue annoncée comme chapitre : vérifier sa nature avant assemblage.')))
         except (OSError, BadZipFile):
             review.append(dict(file=unit['file'], reason=_l('Archive à vérifier avant assemblage.')))
@@ -564,11 +564,11 @@ def prepare(manager, item, force=False):
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 16 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if not force and cached.get('version') == 17 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=16, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=17, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -579,6 +579,18 @@ def prepare(manager, item, force=False):
     selected_ids = {chapter for related in related_series_requests(manager.database, item)
                     if related['approval'] in {'manual', 'automatic'} for chapter in json.loads(related['scope'])}
     selected_non_native = any(entry.get('chapter_id') in selected_ids for options in entries.values() for entry in options)
+    if not plan['native_volumes'] and len(sources) == 1 and chosen:
+        # Run the long-unit guard before external references. A missing or
+        # rejected table otherwise leaves no volume rows for review.
+        units = [e['unit'] for e in chosen.values() if e.get('unit') and e['unit'].get('chapter_id') in selected_ids]
+        if units and len(units) == len(selected_ids):
+            review = chapter_unit_review(units)
+            if review and all('pages' in check for check in review):
+                plan['long_units'] = review
+                plan['detail'] = _l('Fichiers longs détectés avant découpage. Vérifiez les tomes déjà complets dans la fiche.')
+                if len(review) == len(units):
+                    return save(manager, item, plan)
+                warnings.append(plan['detail'])
     if not selected_non_native and plan['native_volumes']:
         plan['detail'] = _l('Volumes natifs disponibles ; aucun réassemblage de chapitres nécessaire. Édition éditoriale non confirmée.')
         if item.get('fingerprint') and manager.edition_info(item).get('edition_name'):
@@ -725,6 +737,8 @@ def prepare(manager, item, force=False):
         plan['volumes'].append(row)
     if any(r['origin'] == 'reference' and (r['auto_ready'] or accepts_unconfirmed_edition(manager.settings, plan, r)) for r in plan['volumes']):
         plan['detail'] = _l('Les tomes complets au découpage vérifié sont prêts pour l’assemblage automatique.')
+    if not rows and plan.get('long_units'):
+        plan['detail'] = _l('Lot mixte possible. Vérifiez les tomes déjà complets avant de regrouper les chapitres.')
     if rows and not plan['detail']:
         plan['detail'] = (_l('Découpage des fournisseurs détecté.') if rows[0]['origin'] == 'source' else _l('Référence trouvée automatiquement. Vérifiez le sommaire complet et l’édition avant validation.'))
     return save(manager, item, plan)

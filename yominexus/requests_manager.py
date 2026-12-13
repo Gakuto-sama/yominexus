@@ -271,6 +271,48 @@ def chapter_availability(database, item, coverage, catalogue):
     return available
 
 
+LONG_UNIT_PAGES = 120
+
+
+def mixed_units(units):
+    """Suggest a subset only. A page count never authorizes a native import."""
+    long = sorted((n, pages) for n, pages in units if pages >= LONG_UNIT_PAGES)
+    short = sorted((n, pages) for n, pages in units if 0 < pages < LONG_UNIT_PAGES)
+    if not long or not short:
+        return None
+    numbers = [n for n, _ in long]
+    tail = [n for n, _ in short]
+    # Do not silently classify borderline, interleaved or discontinuous runs.
+    if (numbers != list(range(numbers[0], numbers[-1]+1)) or tail[0] <= numbers[-1]+1
+            or max(p for _,p in short)*2 >= min(p for _,p in long)):
+        return {'uncertain': True}
+    return dict(first=numbers[0], last=numbers[-1], start=tail[0], end=tail[-1],
+                count=len(numbers), rest=len(tail), minimum=min(p for _,p in long),
+                maximum=max(p for _,p in short),
+                token=hashlib.sha256(json.dumps(sorted(units)).encode()).hexdigest())
+
+
+def native_preview(database, row):
+    root, _ = chapter_retirement.roots()
+    scope = set(json.loads(row['scope']))
+    units = []
+    for record in registered_chapters(database, row):
+        if record['manga_id'] != row['manga_id'] or record['chapter_id'] not in scope:
+            continue
+        path = root / record['folder'] / record['file']
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            return None
+        try:
+            number = Decimal(record['number'])
+            if number != int(number):
+                return None
+            with ZipFile(path) as archive:
+                units.append((int(number), len(chapter_retirement.pages_of(archive))))
+        except (OSError, BadZipFile, InvalidOperation, ValueError):
+            return None
+    return mixed_units(units) if len(units) == len(scope) else None
+
+
 def attach_native_ids(book, row, chapter_id):
     """Attach the verified Suwayomi unit, never an inferred chapter range."""
     if book.get('LockData') or 'ProviderIds' in (book.get('LockedFields') or []):
@@ -1197,7 +1239,7 @@ class Manager:
         catalogue = self.local_chapters(row['manga_id'])
         index = chapter_archive_index(folder)
         urls = {(c.get('realUrl') or '').strip().rstrip('/') for c in catalogue}
-        records, numbers = [], set()
+        records, numbers, counts = [], set(), []
         for chapter in catalogue:
             if chapter['id'] not in selected or chapter.get('isDownloaded') is not True:
                 continue
@@ -1217,8 +1259,17 @@ class Manager:
                 digest = hashlib.file_digest(original, 'sha256').hexdigest()
             records.append((row['server'], row['manga_id'], chapter['id'], volume, source.name, digest))
             numbers.add(number)
+            counts.append((volume,len(pages)))
         if len(records) != len(selected):
             raise ValueError(_l('Tous les fichiers de la demande doivent être téléchargés et vérifiables.'))
+        proposal = mixed_units(counts)
+        token = (metadata or {}).get('mixed_token')
+        if proposal and proposal.get('uncertain'):
+            raise ValueError(_l('Tailles hétérogènes. Vérifiez les fichiers avant tout import groupé.'))
+        if (proposal or token) and (not proposal or token != proposal['token'] or recovered):
+            raise ValueError(_l('Lot mixte détecté. Rouvrez la fiche et vérifiez les tomes proposés.'))
+        if proposal:
+            records = [r for r in records if proposal['first'] <= r[3] <= proposal['last']]
         with LOCK, self.db() as db:
             saved = verified_volume_units(self.database, row)
             if saved:

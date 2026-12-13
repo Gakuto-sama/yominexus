@@ -14,7 +14,7 @@ import publication_status
 import tome_jobs
 import volume_automation
 import work_identity
-from requests_manager import LABELS, chapter_availability, chapter_coverage, native_volumes, registered_chapters, related_series_requests, series_target
+from requests_manager import native_preview, LABELS, chapter_availability, chapter_coverage, native_volumes, registered_chapters, related_series_requests, series_target
 from volume_workflow import number
 
 
@@ -379,7 +379,17 @@ def card(settings, manager, item, csrf, params=None, workflow='', notice=''):
                     item['kind'] == 'manga' and (item['state'] == 'downloaded' or quarantined)):
                 count = len(set(json.loads(item['scope'])))
                 if 1 <= count <= 100:
-                    body += (f'''{_l('<details><summary>Importer des tomes déjà complets</summary><form method="post" action="/admin/series"><input type="hidden" name="csrf" value="')}{esc(csrf)}"><input type="hidden" name="request_id" value="{item['id']}{_l('"><input type="hidden" name="action" value="confirmNativeVolumes"><label>Œuvre<input name="work_title" maxlength="160" value="')}{esc(work_identity.split_edition(item['title'])[0])}{_l('"></label><label>Éditeur<input name="publisher" maxlength="160"></label><label>Édition<input name="edition_name" maxlength="160"></label><label class="mm-check"><input type="checkbox" name="confirmed" value="yes" required>J’ai vérifié que les ')}{count}{_l(' fichiers de cette demande sont des tomes complets et que leurs numéros correspondent.</label><button>Importer les tomes tels quels</button></form></details>')}''')
+                    proposal = native_preview(manager.database, item)
+                    token = ''
+                    if proposal and (quarantined or proposal.get('uncertain')):
+                        body += '<p>'+esc(_l('Tailles hétérogènes. Vérifiez les fichiers avant tout import groupé.'))+'</p>'
+                    else:
+                        if proposal:
+                            count = proposal['count']
+                            token = f'<input type="hidden" name="mixed_token" value="{proposal["token"]}">'
+                            notice = _l('Lot mixte possible. Tomes proposés de {first} à {last} ({minimum} pages minimum). Les {rest} fichiers de {start} à {end} resteront des chapitres ({maximum} pages maximum).').format(**proposal)
+                            body += '<p role="status">'+esc(notice)+'</p>'
+                        body += (f'''{_l('<details><summary>Importer des tomes déjà complets</summary><form method="post" action="/admin/series"><input type="hidden" name="csrf" value="')}{esc(csrf)}">{token}<input type="hidden" name="request_id" value="{item['id']}{_l('"><input type="hidden" name="action" value="confirmNativeVolumes"><label>Œuvre<input name="work_title" maxlength="160" value="')}{esc(work_identity.split_edition(item['title'])[0])}{_l('"></label><label>Éditeur<input name="publisher" maxlength="160"></label><label>Édition<input name="edition_name" maxlength="160"></label><label class="mm-check"><input type="checkbox" name="confirmed" value="yes" required>J’ai vérifié que les ')}{count}{_l(' fichiers proposés sont des tomes complets et que leurs numéros correspondent.</label><button>Importer les tomes tels quels</button></form></details>')}''')
             body += '<div class="mm-inline-workflow">' + inline_workflow(workflow, item['id'], panel) + '</div>'
         else:
             body += f'''<p><a href="{esc(tome_url)}{_l('">Voir les tomes et leur contenu →</a></p>')}'''
