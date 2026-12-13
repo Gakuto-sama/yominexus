@@ -1095,6 +1095,7 @@ class Manager:
         archive_urls = {path: url for url, paths in by_url.items() for path in paths}
         known_urls = {(c.get('realUrl') or '').strip().rstrip('/') for c in catalogue}
         covered = set()
+        retired_ids = set()
         with self.db() as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='mm_tome_jobs'").fetchone():
                 for recipe, result, state in db.execute("SELECT recipe,result,state FROM mm_tome_jobs WHERE json_extract(recipe,'$.server')=? AND json_extract(recipe,'$.manga_id')=?", (row['server'],row['manga_id'])):
@@ -1105,6 +1106,8 @@ class Manager:
                     if state == 'error' and result.get('content_review', {}).get('status') == 'quarantined':
                         continue
                     covered.update(result.get('withdrawal_manifest', []))
+                    if state == 'done' and result.get('withdrawal_done'):
+                        retired_ids.update(result.get('chapter_ids', []))
         pairs = []
         imported = {}
         verified = verified_volume_units(self.database, row)
@@ -1148,7 +1151,12 @@ class Manager:
                 raise ValueError(_l('Publication : numéro ambigu dans les chapitres existants.'))
             records[n] = dict(server=row['server'],series=target_series,number=str(n.normalize()),folder=str(original.parent.relative_to(sources)),file=original.name,link_name=existing.name,manga_id=candidate['manga_id'],chapter_id=entries[0]['id'],source=candidate['source_name'],retired=0)
             self.record_chapter(records[n])
+        # Suwayomi can still flag retired inputs as downloaded after assembly.
+        retired = {r['chapter_id'] for r in records.values() if r['retired']
+                   and r['manga_id'] == row['manga_id'] and r['file'] in covered}
         for chapter in chapters.values():
+            if chapter['id'] in retired_ids and chapter['id'] in retired:
+                continue
             volume = native_volume_number(chapter.get('name') or '')
             if volume is None:
                 matches = [path for path in chapter_archive_matches(files, chapter, known_urls)
@@ -1280,26 +1288,88 @@ class Manager:
             raise ValueError(_l('Confirmez les tomes d’origine pour une demande Manga téléchargée et validée.'))
         self._register_native(row, metadata)
 
+    def _remaining_native_ids(self, row, jobs):
+        scope = set(json.loads(row['scope']))
+        if not jobs:
+            return scope
+        root, reading = chapter_retirement.roots()
+        target = reading / series_target(self.database,row)
+        covered = set()
+        volumes = set()
+        for _, recipe, state, result in jobs:
+            if (state != 'done' or recipe.get('manga_id') != row['manga_id']
+                    or not result.get('withdrawal_done') or not result.get('chapter_ids')):
+                return set()
+            output = reading / result.get('relative','')
+            if output.parent != target or output.is_symlink() or not output.is_file():
+                return set()
+            volumes.add(int(recipe['volume']))
+            covered.update(result['chapter_ids'])
+        # Only backfill a contiguous prefix before the first published build.
+        remaining = set()
+        seen = set()
+        numbers = set()
+        for record in registered_chapters(self.database,row):
+            cid = record['chapter_id']
+            if cid not in scope or record['manga_id'] != row['manga_id']:
+                continue
+            if cid in seen:
+                return set()
+            seen.add(cid)
+            n = Decimal(record['number'])
+            if not n.is_finite() or n <= 0:
+                return set()
+            if cid in covered:
+                if not record['retired'] or n <= min(volumes):
+                    return set()
+                continue
+            if record['retired']:
+                return set()
+            if n != int(n) and n > max(volumes):
+                # Leave short fractional extras linked and outside the volume mapping.
+                path = root / record['folder'] / record['file']
+                if path.is_symlink() or not path.resolve().is_relative_to(root):
+                    return set()
+                with ZipFile(path) as archive:
+                    if not 0 < len(chapter_retirement.pages_of(archive)) <= 40:
+                        return set()
+                continue
+            if n != int(n) or n >= min(volumes):
+                return set()
+            remaining.add(cid)
+            numbers.add(int(n))
+        if seen != scope or not numbers or max(numbers)+1 != min(volumes) or not covered.intersection(scope):
+            return set()
+        return remaining
+
     def auto_native_batch(self, row, queue_snapshot):
+        import tome_jobs
         if (row['kind'] != 'manga' or not self.settings.get('assembly', {}).get('automatic')
                 or not self.settings['assembly'].get('enabled') or not os.environ.get('MANGA_PUBLICATION_ROOT')):
             return False
         saved = verified_volume_units(self.database, row)
         if set(json.loads(row['scope'])).intersection(saved):
             return False
-        counts = registered_counts(self.database, row)
+        jobs = tome_jobs.series_jobs(self.settings, self.database, row['id'])
+        try:
+            eligible = self._remaining_native_ids(row, jobs)
+        except (BadZipFile, InvalidOperation, ValueError):
+            return False
+        if not eligible:
+            return False
+        counts = registered_counts(self.database, dict(row, scope=json.dumps(sorted(eligible))))
         if not automatic_run(counts, [unit['volume'] for unit in saved.values()]):
             return False
         remote = queue_snapshot()
         if remote is None or remote.get('queue'):
             return False
         try:
-            self._register_native(row, None, automatic=True)
+            self._register_native(row, None, automatic=True, eligible=eligible)
         except (BadZipFile, InvalidOperation, SyntaxError) as error:
             raise ValueError(_l('Vérifiez les couvertures des tomes.')) from error
         return True
 
-    def _register_native(self, row, metadata, *, automatic=False):
+    def _register_native(self, row, metadata, *, automatic=False, eligible=None):
         import tome_jobs
 
         recovered = self.native_reclassification_ready(row)
@@ -1308,14 +1378,14 @@ class Manager:
             raise ValueError(_l('Confirmez les tomes d’origine pour une demande Manga téléchargée et validée.'))
         if not self.settings.get('assembly', {}).get('enabled') or not os.environ.get('MANGA_PUBLICATION_ROOT'):
             raise ValueError(_l('Configurez la destination de publication Manga.'))
-        if tome_jobs.series_jobs(self.settings, self.database, row['id']) and not recovered:
+        if not automatic and tome_jobs.series_jobs(self.settings, self.database, row['id']) and not recovered:
             raise ValueError(_l('Cette série a déjà des tâches d’assemblage. Vérifiez leur historique avant de reclasser les fichiers.'))
         sources, reading = chapter_retirement.roots()
         folder = downloaded_series_folder(sources, row['source_name'], row['title'])
         destination = reading / series_target(self.database, row)
         if destination.parent != reading or destination.is_symlink() or (not automatic and native_volumes(self.database, row)):
             raise ValueError(_l('Destination de publication invalide ou tomes d’origine déjà importés.'))
-        selected = set(json.loads(row['scope']))
+        selected = eligible if automatic else set(json.loads(row['scope']))
         if not 1 <= len(selected) <= 100:
             raise ValueError(_l('Sélectionnez entre 1 et 100 tomes d’origine par demande.'))
         catalogue = self.local_chapters(row['manga_id'])
@@ -1363,7 +1433,7 @@ class Manager:
             live = self.download_status()
             if (live is None or live.get('queue') or self.series_paused(row['manga_id'])
                     or not series_ui.automation(self,row)['enabled'] or recovered
-                    or tome_jobs.series_jobs(self.settings, self.database, row['id'])):
+                    or self._remaining_native_ids(row, tome_jobs.series_jobs(self.settings, self.database, row['id'])) != selected):
                 raise ValueError(_l('Assemblage en attente.'))
         with LOCK, self.db() as db:
             db.execute("BEGIN IMMEDIATE")

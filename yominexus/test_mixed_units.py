@@ -134,3 +134,26 @@ class MixedTests(unittest.TestCase):
         series_ui.tick_assembly(m.settings,m,None)
         self.assertEqual(rm.native_volumes(m.database,item),[1,2,3,4])
         self.assertEqual(len(rm.verified_volume_units(m.database,item)),4)
+
+    def test_backfill_before_completed_jobs_preserves_bonus(self):
+        f=fixtures.WorkflowTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        m=f.manager
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root/'Series').mkdir()
+        (root/'Series/Volume 4.cbz').touch()
+        with ZipFile(root/'bonus.cbz','w') as archive:
+            archive.writestr('001.png',b'page')
+        row=dict(scope='[1,2,3,4,5]',manga_id=7)
+        records=[dict(manga_id=7,chapter_id=i,number=n,retired=i==4,folder='',file='bonus.cbz')
+                 for i,n in enumerate(['1','2','3','176','176.5'],1)]
+        recipe=dict(volume=4,manga_id=7)
+        result=dict(relative='Series/Volume 4.cbz',withdrawal_done=True,chapter_ids=[4])
+        jobs=[('key',recipe,'done',result)]
+        with patch.object(rm.chapter_retirement,'roots',return_value=(root,root)), patch.object(
+                rm,'series_target',return_value='Series'), patch.object(rm,'registered_chapters',return_value=records):
+            self.assertEqual(m._remaining_native_ids(row,jobs),{1,2,3})
+            self.assertFalse(m._remaining_native_ids(row,[('key',recipe,'running',result)]))
+            recipe['volume']=3
+            self.assertFalse(m._remaining_native_ids(row,jobs))
