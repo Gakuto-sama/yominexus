@@ -11,7 +11,19 @@ Search your Suwayomi sources from Jellyfin Web, pick a series and choose how to 
 
 Once you have every chapter in a volume and the numbering matches your editionâ€™s table of contents, YomiNexus can automatically assemble the chapters into a single CBZ file.
 
-![Jellyfin Web home with the book icon to the right of the profile and a first cover](docs/images/jellyfin-home.png)
+## YomiNexus in Jellyfin Web
+
+**1. Open YomiNexus.** Click the book circled in red at the top right. Your Jellyfin account is all you need.
+
+![Jellyfin Web home with the book icon circled in red](docs/images/jellyfin-guide.png)
+
+**2. Find a series.** Enter a title in **Search and request**. Searching alone never starts a download. Choose a source and the chapters you want to read or request.
+
+![Requests panel open on the search tab](docs/images/jellyfin-requests.png)
+
+**3. Track requests.** Open **Manga series and requests** to see your series cards. Each card shows the request status below the cover. Here, *Pepper & Carrot* has finished downloading and its import still needs verification.
+
+![Pepper & Carrot series card and request status in Jellyfin Web](docs/images/jellyfin-series.png)
 
 ## Choose your starting point
 
@@ -22,12 +34,6 @@ Once you have every chapter in a volume and the numbering matches your editionâ€
 | A NAS with several storage pools | [Check your storage](docs/install.md#2-one-folder-three-views) before importing books |
 
 **Beta preview.** The reference setup uses Linux, Docker Compose and Jellyfin Web 12.4. The connector needs File Transformation. No books, third-party extensions or provider accounts are included. [What we tested](docs/verification.md)
-
-## The open book in Jellyfin Web
-
-![Open book at the top right of Jellyfin Web](docs/images/jellyfin-toolbar.png)
-
-Click the open book to the right of your profile. Use your Jellyfin account to search allowed Suwayomi sources, compare sources and choose whether to read now or request a download. Return to the same panel to follow your series and downloads. Readers do not need individual Suwayomi accounts.
 
 Jellyfin administrators can approve requests in this panel. To reduce manual reviews, configure automatic approval in YomiNexus by user, source, language, chapter count and daily quota.
 

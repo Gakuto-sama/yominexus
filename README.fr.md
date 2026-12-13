@@ -11,7 +11,19 @@ Depuis Jellyfin Web, cherchez une série dans vos sources Suwayomi et choisissez
 
 Dès que vous avez tous les chapitres d’un tome et que leur numérotation correspond au sommaire de votre édition, YomiNexus peut les assembler automatiquement en un seul fichier CBZ.
 
-![Accueil Jellyfin Web avec le livre ouvert à droite du profil et une première jaquette](docs/images/jellyfin-home.png)
+## YomiNexus dans Jellyfin Web
+
+**1. Ouvrez le module.** Cliquez sur le livre entouré en rouge en haut à droite. Votre compte Jellyfin suffit.
+
+![Accueil de Jellyfin Web avec le livre entouré en rouge](docs/images/jellyfin-guide.png)
+
+**2. Cherchez une série.** Dans l’onglet **Search and request**, saisissez un titre. La recherche seule ne lance aucun téléchargement. Choisissez ensuite une source et les chapitres à lire ou à demander.
+
+![Fenêtre Requests ouverte sur la recherche de séries](docs/images/jellyfin-requests.png)
+
+**3. Suivez vos demandes.** Ouvrez **Manga series and requests** pour retrouver vos fiches. Sous chaque jaquette, vous pouvez consulter l’état de la demande. Ici, le téléchargement de *Pepper & Carrot* est terminé et l’import reste à vérifier.
+
+![Fiche de Pepper & Carrot et état de la demande dans Jellyfin Web](docs/images/jellyfin-series.png)
 
 ## Par où commencer ?
 
@@ -22,12 +34,6 @@ Dès que vous avez tous les chapitres d’un tome et que leur numérotation corr
 | Un NAS avec plusieurs volumes de stockage | [Vérifier les liens physiques](yominexus/INSTALLATION-STOCKAGE.md) avant toute importation |
 
 **Aperçu bêta.** Le modèle utilise Linux, Docker Compose et Jellyfin Web 12.4. Le [connecteur](https://github.com/Gakuto-sama/yominexus-jellyfin) nécessite File Transformation. À vous de choisir les sources et les livres que vous êtes autorisé à utiliser. [Périmètre des tests](docs/verification.md)
-
-## Le livre ouvert dans Jellyfin Web
-
-![Icône du livre ouvert en haut à droite](docs/images/jellyfin-toolbar.png)
-
-À droite de votre profil, cliquez sur le livre ouvert. Avec votre compte Jellyfin, cherchez une série parmi les sources Suwayomi autorisées, comparez les sources et choisissez entre la lecture en direct et une demande de téléchargement. Retrouvez ensuite vos séries et l’avancement des téléchargements au même endroit. Aucun compte Suwayomi personnel à créer.
 
 Les administrateurs Jellyfin peuvent approuver les demandes dans cette interface. Pour éviter de tout valider à la main, définissez des règles d’approbation automatique dans YomiNexus selon les utilisateurs, les sources, la langue, le nombre de chapitres et le quota quotidien.
 
