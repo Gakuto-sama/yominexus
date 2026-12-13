@@ -233,7 +233,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(self.enqueues), 1)
         self.downloaded.update([1, 2])
         detail = self.call('refresh', requestId=group)
-        self.assertEqual(detail['item']['status'], 'Téléchargée · import à vérifier')
+        self.assertEqual(detail['item']['status'], 'Téléchargement terminé')
 
     def test_overlapping_requests_reserve_chapters_across_groups(self):
         self.automatic()

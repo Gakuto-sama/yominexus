@@ -21,7 +21,7 @@ Once you have every chapter in a volume and the numbering matches your editionâ€
 
 ![Requests panel open on the search tab](docs/images/jellyfin-requests.png)
 
-**3. Track requests.** Open **Manga series and requests** to see your series cards. Each card shows the request status below the cover. Here, *Pepper & Carrot* has finished downloading and its import still needs verification.
+**3. Track requests.** Open **Manga series and requests** to see your series cards. Each card shows the request status below the cover. In this demo, *Pepper & Carrot* is available in Jellyfin. For requests assembled into volumes, the card shows how many volumes are available.
 
 ![Pepper & Carrot series card and request status in Jellyfin Web](docs/images/jellyfin-series.png)
 

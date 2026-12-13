@@ -21,7 +21,7 @@ Dès que vous avez tous les chapitres d’un tome et que leur numérotation corr
 
 ![Fenêtre Requests ouverte sur la recherche de séries](docs/images/jellyfin-requests.png)
 
-**3. Suivez vos demandes.** Ouvrez **Manga series and requests** pour retrouver vos fiches. Sous chaque jaquette, vous pouvez consulter l’état de la demande. Ici, le téléchargement de *Pepper & Carrot* est terminé et l’import reste à vérifier.
+**3. Suivez vos demandes.** Ouvrez **Manga series and requests** pour retrouver vos fiches. Sous chaque jaquette, vous pouvez consulter l’état de la demande. Dans cet exemple de démonstration, *Pepper & Carrot* est disponible dans Jellyfin. Pour une demande assemblée en tomes, la fiche indique combien de tomes sont disponibles.
 
 ![Fiche de Pepper & Carrot et état de la demande dans Jellyfin Web](docs/images/jellyfin-series.png)
 

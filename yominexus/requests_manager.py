@@ -15,12 +15,13 @@ from pathlib import Path
 from contextlib import contextmanager, closing
 from urllib.parse import urlencode
 import chapter_retirement
+import publication_status
 
 
 LOCK = threading.RLock()
 LABELS = {
     "pending": "En attente de validation", "approved": "Validée · en attente d’envoi",
-    "queued": "Transmise à Suwayomi", "downloaded": "Téléchargée · import à vérifier",
+    "queued": "Transmise à Suwayomi", "downloaded": "Téléchargement terminé",
     "partial": "Téléchargement partiel", "unconfirmed": "Envoi à vérifier",
     "rejected": "Refusée", "withdrawn": "Sans demandeur",
 }
@@ -551,7 +552,7 @@ class Manager:
                     (item["id"],)).fetchall()
                 item["participants"] = [{"name": p["name"], "created": p["created"], "you": p["user_id"] == account["Id"]} for p in people]
                 item["count"] = len(people)
-                item["status"] = _l(LABELS.get(item['state'], item['state']))
+                item["status"] = publication_status.status(self, item)
                 item["chapterCount"] = len(json.loads(item.pop("scope")))
                 progress = db.execute("SELECT downloaded,total,checked FROM mm_download_progress WHERE request_id=?", (item["id"],)).fetchone()
                 item["progress"] = dict(progress) if progress else None
@@ -895,6 +896,7 @@ class Manager:
                 ORDER BY r.id LIMIT 3""", (self.server,)).fetchall()
         for row in rows:
             try:
+                failed = False
                 volumes = {}
                 if row['kind'] == 'webtoon':
                     self.publish_webtoon(row, sources, root / 'webtoons')
@@ -920,8 +922,14 @@ class Manager:
                 done = int(row['state'] == 'downloaded' and titled)
                 detail = _l('Liens publiés · scans demandés') if titled else _l('Tomes publiés · titres en attente d’indexation Jellyfin')
             except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
+                failed = True
                 done, detail = (0, str(error)[:250] if isinstance(error, ValueError) else _l('Publication ou scan à vérifier.'))
             with self.db() as db:
+                db.execute('CREATE TABLE IF NOT EXISTS mm_publication_failures (request_id INTEGER PRIMARY KEY)')
+                if failed:
+                    db.execute('INSERT OR IGNORE INTO mm_publication_failures VALUES (?)', (row['id'],))
+                else:
+                    db.execute('DELETE FROM mm_publication_failures WHERE request_id=?', (row['id'],))
                 db.execute('INSERT OR REPLACE INTO mm_publication(request_id,done,detail) VALUES (?,?,?)', (row['id'], done, detail))
                 if done:
                     self.event(db, row['id'], 'yominexus', 'published', detail)
@@ -1529,6 +1537,6 @@ class Manager:
                 events = [dict(e) for e in db.execute("""SELECT action,detail,created,COALESCE(p.name,'Compte indisponible') actor
                     FROM mm_events e LEFT JOIN mm_people p ON p.user_id=e.actor WHERE request_id=? ORDER BY e.id DESC LIMIT 100""", (group,))]
                 batches = [dict(b) for b in db.execute("SELECT id,state,chapters,created FROM mm_batches WHERE request_id=?", (group,))]
-            return {'item': {'id': group, 'title': item['title'], 'status': _l(LABELS.get(item['state'], item['state'])), 'reason': item['reason'], 'approval': item['approval']}, 'events': events, 'batches': [{**b, 'chapters': len(json.loads(b['chapters']))} for b in batches]}
+            return {'item': {'id': group, 'title': item['title'], 'status': publication_status.status(self, item), 'reason': item['reason'], 'approval': item['approval']}, 'events': events, 'batches': [{**b, 'chapters': len(json.loads(b['chapters']))} for b in batches]}
         return self.list(account, manage=action == "queue", offset=body.get("offset", 0),
                          state=body.get("state", ""), query=body.get("query", ""), person=body.get("person", ""))
