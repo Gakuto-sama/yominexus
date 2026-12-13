@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit, parse_qsl
 import admin_ui
 import chapter_retirement
+import publication_status
 import tome_jobs
 import volume_automation
 import work_identity
@@ -40,7 +41,7 @@ def progress_snapshot(manager, item):
     state = item['state']
     if active and state == 'downloaded':
         state = 'partial'
-    return dict(requestId=item['id'], downloaded=downloaded, total=total, reason=item.get('reason', '') if state == 'pending' else '', checked=min(checked) if checked else '', paused=paused, active=active, status=_l('Téléchargements en pause') if paused else _l(LABELS.get(state, state)))
+    return dict(requestId=item['id'], downloaded=downloaded, total=total, reason=item.get('reason', '') if state == 'pending' else '', checked=min(checked) if checked else '', paused=paused, active=active, status=_l('Téléchargements en pause') if paused else publication_status.series_status(manager, {**item, 'state': state}, related))
 
 
 def connector_cards(manager, account, query=''):
@@ -51,11 +52,14 @@ def connector_cards(manager, account, query=''):
             SELECT 1 FROM mm_participants p WHERE p.request_id=r.id AND p.user_id=?))
             ORDER BY r.id DESC""", (manager.server, administrator, account['Id']))]
     cards = {}
+    groups = publication_status.group_rows(manager, rows)
     for row in rows:
         if query.casefold() not in row['title'].casefold():
             continue
         key = series_target(manager.database, row), row['kind'] == 'webtoon'
-        cards.setdefault(key, dict(id=row['id'], title=row['title'], manga_id=row['manga_id'], status=_l(LABELS.get(row['state'], row['state']))))
+        if key not in cards:
+            cards[key] = dict(id=row['id'], title=row['title'], manga_id=row['manga_id'],
+                              status=publication_status.series_status(manager, row, groups[row['id']]))
     return {'items': list(cards.values()), 'administrator': administrator}
 
 
@@ -326,7 +330,7 @@ def card(settings, manager, item, csrf, params=None, workflow='', notice=''):
     body += _l('<details><summary>Détail des chapitres et des demandes</summary>')
     covered = chapter_coverage(manager.database, item)
     for row in related:
-        body += '<h3>' + esc(row['source_name']) + '</h3><p>' + esc(_l(LABELS.get(row['state'], row['state']))) + '</p>'
+        body += '<h3>' + esc(row['source_name']) + '</h3><p>' + esc(publication_status.status(manager, row)) + '</p>'
         try:
             scope = set(json.loads(row['scope']))
             chapters = [c for c in manager.local_chapters(row['manga_id']) if c['id'] in scope]
@@ -412,6 +416,7 @@ def collection(settings, manager, csrf, params):
         editions = {key: json.loads(value) for key, value in db.execute(
             "SELECT id,payload FROM settings WHERE id LIKE 'native-edition:%'")}
     seen = set()
+    groups = publication_status.group_rows(manager, rows)
     for item in rows:
         edition = editions.get('native-edition:' + item.get('fingerprint', ''), {})
         display = ' · '.join(filter(None, (edition.get('work_title') or item['title'],
@@ -421,7 +426,7 @@ def collection(settings, manager, csrf, params):
             continue
         seen.add(target)
         url = '/admin/series?' + urlencode({'request_id': item['id']})
-        state = _l(LABELS.get(item['state'], item['state']))
+        state = publication_status.series_status(manager, item, groups[item['id']])
         body += f'<article class="mm-series-entry"><a href="{url}" class="mm-series-entry-link">'
         body += f'<img class="mm-series-entry-cover" loading="lazy" decoding="async" src="/admin/request-cover?manga_id={item["manga_id"]}" alt="">'
         body += f'<div class="mm-series-entry-info"><h2>{esc(display)}</h2><p>{esc(item["source_name"])}</p><p class="mm-series-entry-state">{esc(state)}</p></div></a></article>'

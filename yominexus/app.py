@@ -16,6 +16,7 @@ import admin_ui
 import admin_auth
 import volume_workflow
 import library_status
+import publication_status
 import tome_jobs
 import series_ui
 import assembly_settings
@@ -1687,6 +1688,7 @@ class App(BaseHTTPRequestHandler):
                 action = body.get('action')
                 if operation == 'list' and action in {'seriesCards', 'seriesCard', 'seriesMissing', 'seriesPause', 'seriesResume', 'seriesRetry'}:
                     manager = requests_manager(settings)
+                    manager.viewer = set()
                     if action == 'seriesCards':
                         result = series_ui.connector_cards(manager, account, str(body.get('query', ''))[:100])
                     else:
@@ -1695,18 +1697,27 @@ class App(BaseHTTPRequestHandler):
                             manager.series_download_action(action, item['id'], account)
                         result = (series_ui.connector_missing(manager, item, account) if action == 'seriesMissing'
                                   else series_ui.connector_card(settings, manager, item, account))
+                    targets = []
+                    if action == 'seriesCards':
+                        targets = result['items']
+                    elif action != 'seriesMissing':
+                        progress = result['progress']
+                        if not progress['active'] and not progress['paused']:
+                            targets = [progress]
+                    publication_status.visible_statuses(manager, account, token, targets, series=True)
                     self.send(200, json.dumps(result), 'application/json')
                     return
                 if body.get("action") in {"policy", "savePolicy"}:
                     self.send(403, json.dumps({'error': _l('Les règles se gèrent dans Administration YomiNexus → Demandes.')}), 'application/json')
                     return
                 try:
-                    result = requests_manager(settings).handle(operation, body, account)
+                    manager = requests_manager(settings)
+                    manager.viewer = set()
+                    result = manager.handle(operation, body, account)
                 except ValueError as error:
                     self.send(400, json.dumps({"error": str(error)}), "application/json")
                     return
                 if isinstance(result, dict) and isinstance(result.get('items'), list):
-                    manager = requests_manager(settings)
                     with manager.db() as db:
                         scopes = {i['id']: json.loads(db.execute('SELECT scope FROM mm_requests WHERE id=?', (i['id'],)).fetchone()[0]) for i in result['items']}
                     def attach_item(item):
@@ -1715,6 +1726,9 @@ class App(BaseHTTPRequestHandler):
                         library_status.attach([item],settings,account,token,lookup,scopes)
                     with LocalizedPool(max_workers=6) as workers:
                         list(workers.map(attach_item,result['items']))
+                    publication_status.visible_statuses(manager, account, token, result['items'])
+                elif isinstance(result, dict) and isinstance(result.get('item'), dict):
+                    publication_status.visible_statuses(manager, account, token, [result['item']])
                 self.send(200, json.dumps(result), "application/json")
                 return
             if operation == "list" and body.get("manage") is True:
@@ -2800,6 +2814,17 @@ def main():
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), App)
     server.admin_password = password
     stop = threading.Event()
+    def verify_publications():
+        while not stop.wait(10):
+            try:
+                settings = load()
+                if settings.get('requests') and settings.get('suwayomi', {}).get('url'):
+                    publication_status.refresh(requests_manager(settings))
+            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                continue
+
+    threading.Thread(target=verify_publications, name='publication-status', daemon=True).start()
+
     def follow_downloads():
         while not stop.wait(15):
             try:
