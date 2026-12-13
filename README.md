@@ -4,12 +4,14 @@
 
 [Français](README.fr.md) · [Install with Docker](docs/install.md) · [Storage](docs/install.md#2-one-folder-three-views) · [How it works](docs/features.md) · [Connector](https://github.com/Gakuto-sama/yominexus-jellyfin) · [MIT](LICENSE)
 
-Search across your Suwayomi sources, request chapters and follow downloads from Jellyfin Web. Read manga one page at a time or scroll through a webtoon. When every chapter in a volume is present and the numbering matches, YomiNexus can assemble a CBZ and publish it to your library.
+Search your Suwayomi sources from Jellyfin Web, pick a series and choose how to read it.
+
+- **Read now** — Open a chapter in Jellyfin Web and start reading without adding it to your library.
+- **Download for later** — Select chapters and request a download from Jellyfin Web. Track progress, then open the book in your Jellyfin library.
+
+Once you have every chapter in a volume and the numbering matches your edition’s table of contents, YomiNexus can automatically assemble the chapters into a single CBZ file.
 
 ![Jellyfin Web home with the book icon to the right of the profile and a first cover](docs/images/jellyfin-home.png)
-
-> [!IMPORTANT]
-> For a simple installation keep downloads and libraries on **one drive and one partition**. Hard links cannot cross filesystem boundaries. [See path examples and all three Compose files](docs/install.md#inspect-the-three-compose-files).
 
 ## Choose your starting point
 
@@ -25,7 +27,7 @@ Search across your Suwayomi sources, request chapters and follow downloads from 
 
 ![Open book at the top right of Jellyfin Web](docs/images/jellyfin-toolbar.png)
 
-Click the open book to the right of your profile. Use your Jellyfin account to search allowed Suwayomi sources, compare available chapters and send a request. Return to the same panel to follow your series and downloads. Readers do not need individual Suwayomi accounts.
+Click the open book to the right of your profile. Use your Jellyfin account to search allowed Suwayomi sources, compare sources and choose whether to read now or request a download. Return to the same panel to follow your series and downloads. Readers do not need individual Suwayomi accounts.
 
 Jellyfin administrators can approve requests in this panel. To reduce manual reviews, configure automatic approval in YomiNexus by user, source, language, chapter count and daily quota.
 
@@ -43,8 +45,7 @@ For example, you can let two readers request chapters from just two sources. Bot
 
 ![Jellyfin account and source selection in YomiNexus](docs/images/users.png)
 
-## From a request to a book
-
+## From downloaded chapters to a complete volume
 
 1. **Find a series.** Choose a source and select the chapters you want. Suwayomi keeps the original files.
 2. **Publish once.** YomiNexus groups chapters by series. Multiple file names can share the same data on disk.
