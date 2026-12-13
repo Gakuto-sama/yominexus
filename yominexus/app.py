@@ -18,6 +18,8 @@ import volume_workflow
 import library_status
 import publication_status
 import tome_jobs
+import sys
+import artwork
 import series_ui
 import assembly_settings
 from requests_manager import Manager as RequestsManager
@@ -2007,6 +2009,15 @@ class App(BaseHTTPRequestHandler):
 
     def post_settings(self, form, _fields):
         action = form.get('action')
+        if action in {'artwork_save','artwork_sync','artwork_missing'}:
+            if action == 'artwork_save':
+                settings = load()
+                settings['artwork_sync'] = form.get('enabled') == 'yes'
+                save(settings)
+            else:
+                artwork.command(database, action.split('_')[1])
+            self.send(303, '', headers={'Location': '/admin/settings?tab=artwork&saved=1'})
+            return
         if action in {'assembly_automation', 'assembly_providers', 'tome_summary_sources', 'chapter_retirement'}:
             save(assembly_settings.update(load(), form, request))
             self.send(303, '', headers={'Location': '/admin/settings?tab=assembly&saved=1#assemblage-automatique'})
@@ -2339,7 +2350,9 @@ class App(BaseHTTPRequestHandler):
                 tab = admin_ui.SETTINGS_ROUTES.get(self.path)
                 if self.path == '/admin/settings':
                     action = form.get('action')
-                    if action in {'assembly_automation', 'assembly_providers', 'tome_summary_sources', 'chapter_retirement'}:
+                    if action in {'artwork_save','artwork_sync','artwork_missing'}:
+                        tab = 'artwork'
+                    elif action in {'assembly_automation', 'assembly_providers', 'tome_summary_sources', 'chapter_retirement'}:
                         tab = 'assembly'
                     elif action in {'account', 'revoke_sessions', 'diagnostic'}:
                         tab = 'diagnostic' if action == 'diagnostic' else 'account'
@@ -2737,36 +2750,6 @@ def ensure_series_artwork(settings, manga_id, series):
     return (True, origin + _l(' Illustration principale présente dans Jellyfin.'))
 
 
-def sync_series_artwork(settings):
-    if not os.environ.get('MANGA_PUBLICATION_ROOT') or not all(settings.get('assembly',{}).get(key) for key in ('komga_library','jellyfin_library')):
-        return
-    signature = hashlib.sha256(json.dumps([settings.get(name,{}) for name in ('suwayomi','komga','jellyfin','assembly')],sort_keys=True).encode()).hexdigest()
-    with database() as db:
-        db.execute('''CREATE TABLE IF NOT EXISTS mm_series_artwork(target TEXT NOT NULL,series TEXT NOT NULL,
-            done INTEGER NOT NULL,detail TEXT NOT NULL,checked TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY(target,series))''')
-        rows = db.execute("""SELECT id,title,source_name,edition,manga_id FROM mm_requests WHERE server=?
-            AND kind IN ('manga','complement') AND state='downloaded' AND approval IN ('automatic','manual') ORDER BY id""",
-            (settings['suwayomi']['url'],)).fetchall()
-        recent = {row[0] for row in db.execute("""SELECT series FROM mm_series_artwork WHERE target=? AND
-            ((done=1 AND checked>datetime('now','-1 day')) OR (done=0 AND checked>datetime('now','-1 minute')))""",(signature,))}
-    tried = 0
-    for card in volume_workflow.series_cards(rows,database):
-        series = card['title']
-        if series in recent:
-            continue
-        try:
-            done,detail = ensure_series_artwork(settings,card['manga_id'],series)
-        except (OSError,ValueError,KeyError,TypeError):
-            done,detail = (False, _l('Illustration de série à vérifier ; nouvelle tentative automatique.'))
-        with database() as db:
-            db.execute('INSERT OR REPLACE INTO mm_series_artwork(target,series,done,detail) VALUES(?,?,?,?)',
-                       (signature,series,int(done),detail))
-        tried += 1
-        if tried>=3:
-            break
-
-
 def safe_diagnostic(settings, health):
     """Whitelist diagnostic fields: never export configuration or raw exceptions."""
     return {'service': 'yominexus', 'version': admin_ui.VERSION, 'protocol': 1, 'connector': _l('Non vérifié dans les clients Jellyfin'), 'installation_complete': bool(settings.get('setup_completed')), 'features': {'jellyfin': bool(settings.get('bridge')), 'requests': bool(settings.get('requests'))}, 'services': {name: {'configured': bool(settings.get(name, {}).get('url')), 'state': health.get(name, {}).get('state') if health.get(name, {}).get('state') in {'up', 'down', 'missing'} else 'unknown'} for name in SERVICES}}
@@ -2852,7 +2835,7 @@ def main():
             try:
                 settings = load()
                 with i18n.using(i18n.language(settings)):
-                    sync_series_artwork(settings)
+                    artwork.tick(sys.modules[__name__], settings)
             except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):
                 continue
     threading.Thread(target=follow_artwork, name='series-artwork', daemon=True).start()
