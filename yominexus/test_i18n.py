@@ -76,6 +76,14 @@ class LanguageTests(unittest.TestCase):
         with i18n.using('fr'):
             self.assertEqual(i18n.title({'fr':'Français','en':'English'}), 'Français')
 
+    def test_multilingual_sources_are_last_and_exclusions_still_apply(self):
+        from unittest.mock import patch
+        sources = [dict(id='multi', lang='all', name='Demo'), dict(id='fr', lang='fr', name='FR'),
+                   dict(id='en', lang='en', name='EN')]
+        self.assertEqual(app.source_groups(sources,'en'), [[sources[2]], [sources[0]]])
+        with patch.object(app,'suwayomi_sources',return_value=sources):
+            self.assertEqual(app.search_sources(dict(ui_language='en',search_excluded_sources=['multi'])), [sources[2]])
+
     def test_english_source_groups_exclude_french_without_altering_requests(self):
         sources=[{'id':'fr','lang':'fr','name':'MangaDex'}, {'id':'en','lang':'en','name':'MangaDex'},
                  {'id':'en2','lang':'en-US','name':'Other'}]

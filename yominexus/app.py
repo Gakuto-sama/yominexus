@@ -592,12 +592,14 @@ def source_groups(sources, language=None):
         return re.sub(r"[^a-z0-9]", "", source["name"].lower())
 
     language = language or i18n.CURRENT.get()
-    french = [s for s in sources if s["lang"].lower().split('-')[0] == language]
+    sources = list(sources)
+    localized = [s for s in sources if s["lang"].lower().split('-')[0] == language]
+    multilingual = [s for s in sources if s["lang"].lower() == 'all' and language != 'all']
     priorities = {name: rank for rank, name in enumerate(FRENCH_PRIORITIES if language == 'fr' else ENGLISH_PRIORITIES)}
-    primary = [source for source in french if source_key(source) in priorities]
+    primary = [source for source in localized if source_key(source) in priorities]
     primary.sort(key=lambda source: priorities[source_key(source)])
-    remaining = [source for source in french if source_key(source) not in priorities]
-    return [group[index:index + 4] for group in (primary, remaining) for index in range(0, len(group), 4)]
+    remaining = [source for source in localized if source_key(source) not in priorities]
+    return [group[index:index + 4] for group in (primary, remaining, multilingual) for index in range(0, len(group), 4)]
 
 
 def source_results(service, source_id, query, page=1):
@@ -651,7 +653,7 @@ def search_sources(settings):
     excluded = set(settings.get('search_excluded_sources', []))
     language = settings.get('source_language', i18n.language(settings))
     return [source for source in suwayomi_sources(settings.get('suwayomi', {}))
-            if str(source['id']) not in excluded and source['lang'].lower().split('-')[0] == language]
+            if str(source['id']) not in excluded and source['lang'].lower().split('-')[0] in {language, 'all'}]
 
 
 def scan_search_sources(service):

@@ -4,6 +4,15 @@
 
 Prévoyez un dossier neuf pour cet essai. Vous allez créer deux bibliothèques vides et vérifier un livre avant de transférer une collection. Si vos services fonctionnent déjà, passez aux [services existants](#services-existants).
 
+> [!IMPORTANT]
+> Pour faire simple, utilisez **un seul disque dur ou SSD et une seule partition** pour les trois dossiers. Ne mettez pas les téléchargements sur un disque et la bibliothèque sur un autre.
+>
+> ✅ Sur le disque A, créez `media/mangas`, `media/lecture` et `media/webtoons` dans le même dossier `media`.
+>
+> ❌ Si Suwayomi écrit sur le disque A et que Jellyfin lit sur un disque B indépendant, les liens physiques échouent. Deux partitions du disque A peuvent poser le même problème.
+>
+> Un système de fichiers est l’espace dans lequel les fichiers sont organisés. Un lien physique donne deux noms au même fichier dans cet espace. Sur un NAS, un volume peut regrouper plusieurs disques. Vérifiez que les trois dossiers partagent le même système de fichiers et le même montage dans YomiNexus.
+
 ## 1. Vérifier le serveur
 
 Il faut un serveur Linux avec Git, OpenSSL, Docker Compose v2 ou plus récent et Python 3 pour l’étape facultative Komf. Ouvrez un terminal **sur le serveur**, avec un compte ordinaire ayant accès à Docker. Les deux premières commandes doivent afficher 1000 pour ce modèle automatique. Sinon, suivez le guide de stockage manuel.
@@ -64,6 +73,142 @@ La ligne `COMPOSE_FILE` du fichier `.env` combine ces fichiers dans l’ordre. L
 
 Lisez `./media/lecture:/manga:ro` de gauche à droite. À gauche, le dossier sur le serveur. Au milieu, le chemin à saisir dans Jellyfin. À droite, `ro` interdit au lecteur de modifier les fichiers.
 
+### Quels chemins saisir ?
+
+Si vous avez lancé `sh prepare.sh` dans `/srv/yominexus/yominexus`, alors `MEDIA_ROOT=./media` désigne `/srv/yominexus/yominexus/media`. Avec une installation existante, indiquez le dossier parent absolu, par exemple `MEDIA_ROOT=/srv/manga`. Ne terminez pas ce chemin par `/mangas`. Compose ajoute déjà ce nom.
+
+| Sur le serveur avec cet exemple | Dans le service | Utilisation |
+|---|---|---|
+| `/srv/manga/mangas` | Suwayomi → `/home/suwayomi/.local/share/Tachidesk/downloads/mangas` | Téléchargements CBZ originaux |
+| `/srv/manga` | YomiNexus → `/publication` | Un seul montage en écriture pour créer les liens |
+| `/srv/manga/lecture` | Jellyfin et Komga → `/manga` | Chemin de la bibliothèque Manga |
+| `/srv/manga/webtoons` | Jellyfin et Komga → `/webtoons` | Chemin de la bibliothèque Webtoons |
+
+Si Suwayomi utilise déjà un autre `server.downloadsPath`, repérez le sous-dossier `mangas` réel avant de modifier les montages. Un dossier vide masque les anciens fichiers dans le conteneur. Si vos lecteurs utilisent des chemins différents, renseignez `JELLYFIN_MANGA_PATH` et `KOMGA_MANGA_PATH` avec leurs chemins internes respectifs. Ces variables ne créent aucun montage.
+
+`MEDIA_GID` est le numéro du groupe partagé qui autorise l’écriture. Le volume Docker `settings` conserve les réglages dans `/data`. Sauvegardez aussi les volumes de configuration des services et le dossier des médias séparément.
+
+### Les trois fichiers Compose à lire sur place
+
+Le modèle complet utilise ce fichier `.env` généré par `prepare.sh`. Les fichiers ci-dessous sont déjà inclus dans le dépôt. Dépliez-les pour comparer vos chemins avant de démarrer.
+
+~~~dotenv
+COMPOSE_FILE=compose.yaml:compose.publication.yaml:compose.stack.yaml
+MEDIA_ROOT=./media
+MEDIA_GID=1000
+~~~
+
+<details>
+<summary>compose.yaml</summary>
+
+~~~yaml
+services:
+  yominexus:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:9187:8080"
+    volumes:
+      - settings:/data
+    secrets:
+      - admin_password
+
+secrets:
+  admin_password:
+    file: ./admin-password.txt
+
+volumes:
+  settings:
+~~~
+
+</details>
+
+<details>
+<summary>compose.publication.yaml</summary>
+
+~~~yaml
+# Use alongside compose.yaml for downloads, webtoons and volume assembly.
+services:
+  yominexus:
+    environment:
+      MANGA_PUBLICATION_ROOT: /publication
+      MANGA_ASSEMBLY_SOURCES: /publication/mangas
+      MANGA_ASSEMBLY_OUTPUT: /publication/lecture
+      MANGA_ASSEMBLY_KOMGA_ROOT: ${KOMGA_MANGA_PATH:-/manga}
+      MANGA_ASSEMBLY_JELLYFIN_ROOT: ${JELLYFIN_MANGA_PATH:-/manga}
+    group_add:
+      - "${MEDIA_GID:?Set MEDIA_GID to the shared media group ID}"
+    volumes:
+      - type: bind
+        source: ${MEDIA_ROOT:?Set MEDIA_ROOT to the shared media directory}
+        target: /publication
+        bind:
+          create_host_path: false
+~~~
+
+</details>
+
+<details>
+<summary>compose.stack.yaml</summary>
+
+~~~yaml
+# Add to compose.yaml and compose.publication.yaml for a new Linux installation.
+services:
+  suwayomi:
+    restart: unless-stopped
+    image: ghcr.io/suwayomi/tachidesk@sha256:7e25953e143c890417d1e69426281c6e8e470cca208b1cbdca684e8236c2bb13
+    command: ["sh", "-c", "umask 0002; exec /home/suwayomi/startup_script.sh"]
+    environment:
+      DOWNLOAD_AS_CBZ: "true"
+    ports: ["127.0.0.1:4567:4567"]
+    volumes:
+      - ${MEDIA_ROOT:?}/mangas:/home/suwayomi/.local/share/Tachidesk/downloads/mangas
+      - suwayomi:/home/suwayomi/.local/share/Tachidesk
+  jellyfin:
+    restart: unless-stopped
+    image: jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+    ports: ["127.0.0.1:8096:8096"]
+    volumes:
+      - jellyfin:/config
+      - jellyfin-cache:/cache
+      - ${MEDIA_ROOT:?}/lecture:/manga:ro
+      - ${MEDIA_ROOT:?}/webtoons:/webtoons:ro
+  komga:
+    restart: unless-stopped
+    image: 08shiro80/komga@sha256:a46dfa65812542060f0e80619b441d3f778438ddc056491b335b7f255496e94b
+    ports: ["127.0.0.1:25600:25600"]
+    volumes:
+      - komga:/config
+      - ${MEDIA_ROOT:?}/lecture:/manga:ro
+      - ${MEDIA_ROOT:?}/webtoons:/webtoons:ro
+  komf:
+    restart: unless-stopped
+    image: sndxr/komf@sha256:88111b8a3ca83ce17f341fc63c1908388015e5b33fd08b1baf0d1eeaa026e176
+    ports: ["127.0.0.1:8085:8085"]
+    volumes: ["komf:/config"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -e /config/application.yml ]; then
+          umask 077
+          echo '{"komga":{"baseUri":"http://komga:25600"}}' > /config/application.yml
+        fi
+        exec java -jar komf-app-1.0.0-SNAPSHOT-all.jar
+volumes:
+  suwayomi:
+  jellyfin:
+  jellyfin-cache:
+  komga:
+  komf:
+~~~
+
+</details>
+
+Dans la stack complète, `sh check-storage.sh` crée un petit fichier temporaire avec Suwayomi et teste les deux liens depuis YomiNexus. Si vous voyez `Invalid cross-device link`, revérifiez les partitions et les montages. Pour `Permission denied`, vérifiez le groupe partagé et les droits des dossiers.
+
 ## 4. Ouvrir les services
 
 Les ports restent accessibles uniquement sur le serveur. Depuis un autre ordinateur, ouvrez un second terminal **sur cet ordinateur**, remplacez `user@server` par votre identifiant et votre serveur SSH, puis laissez la session ouverte. N’exposez pas ces ports à Internet.
@@ -101,14 +246,20 @@ Dans **Bibliothèques et lecture**, associez Manga à Manga et Webtoons à Webto
 
 ## 7. Ajouter le connecteur Jellyfin Web
 
-Dans le tableau de bord Jellyfin, ajoutez le [dépôt de File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) aux dépôts d’extensions avec `https://www.iamparadox.dev/jellyfin/plugins/manifest.json`. Installez File Transformation pour Jellyfin 12.4. Le script suivant compile le [connecteur](https://github.com/Gakuto-sama/yominexus-jellyfin) avec Docker et copie son fichier DLL dans ce nouveau Jellyfin. Le redémarrage interrompt la lecture.
+Sauvegardez la configuration de Jellyfin. Dans **Tableau de bord → Extensions → Dépôts**, cliquez sur **+**. Nommez le dépôt **YomiNexus**, collez cette URL et enregistrez.
 
-~~~sh
-sh install-connector.sh
-docker compose restart jellyfin
+~~~text
+https://raw.githubusercontent.com/Gakuto-sama/yominexus-jellyfin/catalog/manifest.json
 ~~~
 
-Dans Jellyfin, ouvrez YomiNexus Connector. Saisissez `http://yominexus:8080`, testez, activez et enregistrez. Redémarrez à nouveau Jellyfin et rechargez Jellyfin Web. Aucun fichier natif de Jellyfin à modifier.
+1. Si nécessaire, ajoutez aussi le dépôt de **File Transformation** avec `https://www.iamparadox.dev/jellyfin/plugins/manifest.json`.
+2. Dans **Catalogue**, installez **File Transformation** puis **YomiNexus Connector**. Redémarrez Jellyfin pendant une pause de lecture.
+3. Ouvrez **Mes extensions → YomiNexus Connector**. Avec la stack fournie, saisissez `http://yominexus:8080`. Sur un autre réseau, choisissez une adresse joignable depuis le serveur Jellyfin. L’adresse d’administration facultative doit être joignable depuis votre navigateur.
+4. Testez la connexion, activez et enregistrez. Redémarrez Jellyfin après activation, puis rechargez Jellyfin Web. Cherchez le livre ouvert à droite du profil.
+
+Gardez le dépôt pour les mises à jour. Si vous utilisiez déjà l’ancien connecteur, choisissez la mise à jour dans Jellyfin. La version 0.2.1.0 reprend les anciens réglages si la nouvelle configuration est absente. Vérifiez les adresses. Évitez de doubler l’installation avec une copie manuelle de la DLL.
+
+![Jellyfin Web](images/jellyfin-toolbar.png)
 
 ## 8. Essayer un livre
 
@@ -143,7 +294,7 @@ Reliez le sous-dossier `mangas` des téléchargements Suwayomi aux originaux. V�
 
 Pour une installation antérieure au changement de nom, sauvegardez d’abord la configuration et les médias. Notez le nom du projet Docker avec `docker compose ls` et les chemins des montages. Arrêtez l’ancien projet sans supprimer ses volumes. Conservez ce nom via `COMPOSE_PROJECT_NAME` dans le nouveau fichier `.env` pour retrouver les volumes nommés du modèle. Reportez les chemins absolus, les secrets et les paramètres existants dans le nouveau dossier `yominexus`. Ne relancez pas `prepare.sh`. Vérifiez `docker compose config` en privé avant de démarrer. Si l’assistant de création de compte réapparaît, vérifiez le volume `/data` avant toute saisie.
 
-Mettez à jour le serveur et le connecteur ensemble. Les deux plugins partagent un identifiant. Après sauvegarde, déplacez l’ancien dossier du plugin hors de `/config/plugins` en conservant le dossier `configurations`. Le script du modèle copie les réglages existants uniquement si la nouvelle configuration est absente. Redémarrez Jellyfin puis ouvrez **YomiNexus Connector**. Vérifiez l’adresse interne (`http://yominexus:8080` sur le réseau du modèle), testez et enregistrez. Rechargez les clients. Vérifiez une ancienne demande et la lecture d’un livre avant de retirer la sauvegarde.
+Mettez à jour le serveur et le connecteur ensemble en suivant l’étape 7. Vérifiez une ancienne demande et un livre avant de retirer la sauvegarde.
 
 ## Entretien
 

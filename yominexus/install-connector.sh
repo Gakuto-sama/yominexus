@@ -1,7 +1,7 @@
 #!/bin/sh
 # For the Jellyfin service in compose.stack.yaml, with File Transformation installed.
 set -eu
-pin=35ed1f7333e2748e8dc1aa0c3030f0277b37ff5e
+pin=43af16c0c0422a47626e47cad73144d5dd890b4d
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 git clone --quiet "${YOMINEXUS_CONNECTOR_REPO:-https://github.com/Gakuto-sama/yominexus-jellyfin.git}" "$tmp/repo"

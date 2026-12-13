@@ -270,6 +270,24 @@ def chapter_availability(database, item, coverage, catalogue):
     return available
 
 
+def attach_native_ids(book, row, chapter_id):
+    """Attach the verified Suwayomi unit, never an inferred chapter range."""
+    if book.get('LockData') or 'ProviderIds' in (book.get('LockedFields') or []):
+        return False
+    providers = book.get('ProviderIds') or {}
+    current = {key.lower(): str(value) for key, value in providers.items()}
+    new = dict(SuwayomiMangaId=str(row['manga_id']), YomiNexusServer=row['server'],
+               YomiNexusChapters=json.dumps([chapter_id]))
+    for key, value in new.items():
+        for variant in (key, key.replace('YomiNexus', 'MangaManager')):
+            if current.get(variant.lower(), value) != value:
+                return False
+    if all(key.lower() in current for key in new):
+        return False
+    book['ProviderIds'] = {**providers, **{k: v for k, v in new.items() if k.lower() not in current}}
+    return True
+
+
 class Manager:
     def __init__(self, database, settings, graph, request, compare=None):
         self.database, self.settings, self.graph, self.request = database, settings, graph, request
@@ -883,7 +901,8 @@ class Manager:
                 else:
                     if not reading.is_dir() or reading.is_symlink() or not cfg.get('komga_library') or not cfg.get('jellyfin_library'):
                         raise ValueError(_l('Publication Manga : dossier ou bibliothèques non configurés.'))
-                    volumes = self.publish_manga(row, sources, reading)
+                    provenance = {}
+                    volumes = self.publish_manga(row, sources, reading, provenance)
                     self.request(self.settings['komga'], 'api/v1/libraries/'+cfg['komga_library']+'/scan', method='POST')
                 jellyfin = self.settings['jellyfin']
                 self.request(jellyfin, 'Library/Refresh', method='POST', jellyfin_token=jellyfin['secret'])
@@ -897,7 +916,7 @@ class Manager:
                     if (komga.get('url') and library.get('server') == komga['url']
                             and re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', library_id or '')):
                         self.request(komga, 'api/v1/libraries/' + library_id + '/scan', method='POST')
-                titled = not volumes or self.title_imported_volumes(row, volumes)
+                titled = not volumes or self.title_imported_volumes(row, volumes, provenance)
                 done = int(row['state'] == 'downloaded' and titled)
                 detail = _l('Liens publiés · scans demandés') if titled else _l('Tomes publiés · titres en attente d’indexation Jellyfin')
             except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
@@ -950,7 +969,7 @@ class Manager:
             for source, target in pairs:
                 os.link(source, target, follow_symlinks=False)
 
-    def publish_manga(self, row, sources, reading):
+    def publish_manga(self, row, sources, reading, provenance=None):
         title, provider = row['title'], row['source_name']
         folder = downloaded_series_folder(sources, provider, title)
         selected = set(json.loads(row['scope']))
@@ -1054,6 +1073,8 @@ class Manager:
                         raise ValueError(_l('Publication : le contenu du tome vérifié a changé.'))
                 self.publish_verified_volume(row, source, target, chapter['id'], target_series)
                 imported[target.name] = unit['volume']
+                if provenance is not None:
+                    provenance[target.name] = chapter['id']
                 if chapter['id'] not in verified:
                     with self.db() as db:
                         db.execute('INSERT OR IGNORE INTO mm_verified_volume_units VALUES (?,?,?,?,?,?)',
@@ -1063,6 +1084,9 @@ class Manager:
             if volume is None and n in records:
                 continue  # Existing validated chapter wins, irrespective of provider.
             target = destination / source.name
+            if volume is not None and provenance is not None:
+                if provenance.setdefault(target.name, chapter['id']) != chapter['id']:
+                    raise ValueError(_l('Publication : numéro ambigu dans les chapitres existants.'))
             if target.exists() or target.is_symlink():
                 if target.is_symlink() or not target.samefile(source):
                     raise ValueError(_l('Publication : une autre archive porte déjà ce nom.'))
@@ -1084,7 +1108,7 @@ class Manager:
                 imported[target.name] = volume
         return imported
 
-    def title_imported_volumes(self, row, volumes):
+    def title_imported_volumes(self, row, volumes, provenance=None):
         from tome_jobs import jellyfin_item, jellyfin_volume_term, set_jellyfin_volume_title
 
         cfg = self.settings['assembly']
@@ -1129,7 +1153,11 @@ class Manager:
             book = jellyfin_item(jellyfin, self.request, found[path]['Id'])
             if book.get('Path') != path:
                 return False
-            if set_jellyfin_volume_title(book, display, f'{term} {number}'):
+            changed = set_jellyfin_volume_title(book, display, f'{term} {number}')
+            chapter_id = (provenance or {}).get(Path(path).name)
+            if chapter_id is not None:
+                changed |= attach_native_ids(book, row, chapter_id)
+            if changed:
                 self.request(jellyfin, 'Items/' + book['Id'], book, jellyfin_token=token)
         return True
 

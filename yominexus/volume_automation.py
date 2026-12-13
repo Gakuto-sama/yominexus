@@ -238,6 +238,19 @@ def chapter_unit_review(units):
     return review
 
 
+def separate_extras(row, reference, extras, enabled):
+    """Leave internal decimal chapters standalone for an explicit, continuous table."""
+    if (not enabled or row.get('gaps') or row.get('unnumbered_extra')
+            or reference.get('name') != 'Wikipédia' or reference.get('origin') != 'chapter_table'):
+        return False
+    chapters = row['chapters']
+    if len(chapters) < 2 or not all(str(n).isdecimal() for n in chapters):
+        return False
+    start = int(chapters[0])
+    return (all(int(n) == start + i for i, n in enumerate(chapters))
+            and all(start < number(n) < int(chapters[-1]) and number(n) % 1 for n in extras))
+
+
 def associate_numberless_bonus(row, entries, chosen, assigned, allow_inference=False):
     """Resolve one listed extra with explicit evidence or the opted-in half chapter rule."""
     if row.get('unnumbered_extra') != 1 or row.get('conflicts'):
@@ -551,11 +564,11 @@ def prepare(manager, item, force=False):
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 15 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if not force and cached.get('version') == 16 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=15, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=16, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -661,7 +674,10 @@ def prepare(manager, item, force=False):
         start, end = number(row['chapters'][0]), int(number(row['chapters'][-1])) + 1
         extras = sorted((n for n in entries if start <= number(n) < end
                          and n not in assigned_numbers), key=number)
-        if extras:
+        if (extras and all(n in chosen and not chosen[n].get('conflict') for n in extras)
+                and separate_extras(row, row.get('reference', plan['reference']), extras, infer_bonus)):
+            row['standalone_extras'] = extras
+        elif extras:
             row['gaps'] = True
             row['unassigned_extras'] = extras
             warnings.append(_l('Chapitres hors sommaire à vérifier : ') + ', '.join(extras))

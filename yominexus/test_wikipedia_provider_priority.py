@@ -45,6 +45,17 @@ class WikipediaProviderPriorityTests(unittest.TestCase):
             self.assertFalse(auto.accepts_unconfirmed_edition(self.m.settings, plan, row))
             del self.f.entries[extra]
 
+    def test_downloaded_fractional_chapter_remains_standalone(self):
+        for entry in self.f.chosen.values():
+            entry['unit']['source'] = 'A'
+        self.f.entries['1.5'] = [dict(hint=None, manga_id=7)]
+        self.f.chosen['1.5'] = dict(self.f.chosen['1'])
+        plan = self.prepare()
+        row = plan['volumes'][0]
+        self.assertEqual(row['standalone_extras'], ['1.5'])
+        self.assertEqual(row['chapters'], ['1', '2'])
+        self.assertTrue(auto.accepts_unconfirmed_edition(self.m.settings, plan, row))
+
     def test_real_conflict_and_missing_file_still_block(self):
         self.f.chosen['1']['conflict']=True
         plan=self.prepare();self.assertIn('1',plan['volumes'][0]['conflicts'])

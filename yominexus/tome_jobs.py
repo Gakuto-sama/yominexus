@@ -988,7 +988,7 @@ def _tick(settings, database, graph, request, upload_image):
             result['jellyfin_item']=item['Id']
             result['published_signature'] = volume_builder.sig(output)
             result.setdefault('published_at', time.time())
-            update(database, job, 'done', result, _l('Tome disponible dans Jellyfin.') if result.get('metadata_verified') else _l('Tome disponible ; enrichissement à vérifier.'))
+            update(database, job, 'done', result, _l('Tome disponible dans Jellyfin.') if result.get('metadata_verified') else _l('Tome disponible dans Jellyfin. Métadonnées complémentaires non confirmées.'))
     except Exception as error:
         result['resume_state'] = state
         update(database,job,'error',result,str(error)[:300])
