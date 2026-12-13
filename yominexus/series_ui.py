@@ -153,7 +153,10 @@ def tick_assembly(settings, manager, graph):
                 candidates = []
                 for source in accepted:
                     candidates.extend((source['id'], recipe) for recipe in tome_jobs.recipes(settings, manager.database, source['id']))
-                if not candidates:
+                if not candidates and not jobs and len({r['manga_id'] for r in accepted}) == 1 and any(
+                        manager.auto_native_batch(source, queue_snapshot) for source in sorted(accepted, key=lambda r:r['id'])):
+                    detail = _l('Tomes d’origine détectés automatiquement. Publication en cours.')
+                elif not candidates:
                     detail = volume_automation.process(settings, manager, item, graph, queue_snapshot=queue_snapshot)
                 else:
                     pending = [(owner, recipe) for owner, recipe in candidates

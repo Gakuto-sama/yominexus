@@ -73,3 +73,64 @@ class MixedTests(unittest.TestCase):
             with ZipFile(data) as archive:
                 estimate=rm.review_page_count(archive,archive.infolist())
                 self.assertEqual(estimate >= rm.LONG_UNIT_PAGES,expected)
+
+    def test_native_automation_preserves_short_tail_and_requires_continuity(self):
+        self.assertTrue(rm.automatic_run([(1,160),(2,172),(3,180),(374,22)], []))
+        for batch in [[(1,180)],[(1,180),(2,175),(4,190)],[(1,160),(2,172),(3,180),(4,22)]]:
+            self.assertFalse(rm.automatic_run(batch, []))
+        self.assertFalse(rm.automatic_run([(5,170)], [1,2,3]))
+
+    def test_automatic_retroactive_publication_and_next_volume(self):
+        import series_ui
+        from io import BytesIO
+        from PIL import Image
+        def page(size):
+            stream = BytesIO()
+            Image.new('RGB',size).save(stream,'PNG')
+            return stream.getvalue()
+        portrait,spread = page((26,40)),page((52,40))
+        f=fixtures.WorkflowTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        m=f.manager
+        group=f.create(chapters=[1,2,3])['requestId']
+        with m.db() as db:
+            db.execute("UPDATE mm_requests SET approval='manual',state='downloaded' WHERE id=?",(group,))
+        item=m.accessible(group,f.admin)
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sources,reading=root/'mangas',root/'lecture'
+        folder=sources/item['source_name']/item['title']
+        folder.mkdir(parents=True)
+        reading.mkdir()
+        catalog=[]
+        for i,(n,count) in enumerate([(1,90),(2,95),(3,93),(4,91)],1):
+            title=f'Chapitre {n}'
+            catalog.append(dict(id=i,name=title,chapterNumber=n,isDownloaded=True))
+            with ZipFile(folder/(title+'.cbz'),'w') as archive:
+                for p in range(count):
+                    archive.writestr(f'{p:03}.png', spread if p else portrait)
+        m.settings['assembly']={'enabled':True,'automatic':True}
+        self.enterContext(patch.dict(os.environ, MANGA_PUBLICATION_ROOT=str(root),
+            MANGA_ASSEMBLY_SOURCES=str(sources),MANGA_ASSEMBLY_OUTPUT=str(reading)))
+        self.enterContext(patch.object(m,'local_chapters',return_value=catalog))
+        m.publish_manga(item,sources,reading)
+        self.enterContext(patch.object(m,'download_status',return_value={'queue':[]}))
+        self.enterContext(patch.object(series_ui.volume_automation,'process',return_value='idle'))
+        series_ui.automation(m,item,False)
+        series_ui.tick_assembly(m.settings,m,None)
+        self.assertFalse(rm.verified_volume_units(m.database,item))
+        series_ui.automation(m,item,True)
+        series_ui.tick_assembly(m.settings,m,None)
+        m.publish_manga(item,sources,reading)
+        self.assertEqual(rm.native_volumes(m.database,item),[1,2,3])
+        with patch.object(m,'local_chapters',return_value=catalog):
+            next_id=f.create(chapters=[4])['requestId']
+        with m.db() as db:
+            db.execute("UPDATE mm_requests SET approval='manual',state='downloaded' WHERE id=?",(next_id,))
+        following=m.accessible(next_id,f.admin)
+        m.publish_manga(following,sources,reading)
+        series_ui.tick_assembly(m.settings,m,None)
+        m.publish_manga(following,sources,reading)
+        series_ui.tick_assembly(m.settings,m,None)
+        self.assertEqual(rm.native_volumes(m.database,item),[1,2,3,4])
+        self.assertEqual(len(rm.verified_volume_units(m.database,item)),4)
