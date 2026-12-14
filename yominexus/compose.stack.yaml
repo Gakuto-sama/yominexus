@@ -21,7 +21,7 @@ services:
       - ${MEDIA_ROOT:?}/webtoons:/webtoons:ro
   komga:
     restart: unless-stopped
-    image: 08shiro80/komga@sha256:a46dfa65812542060f0e80619b441d3f778438ddc056491b335b7f255496e94b
+    image: 08shiro80/komga:latest@sha256:a46dfa65812542060f0e80619b441d3f778438ddc056491b335b7f255496e94b
     ports: ["127.0.0.1:25600:25600"]
     volumes:
       - komga:/config
@@ -29,7 +29,7 @@ services:
       - ${MEDIA_ROOT:?}/webtoons:/webtoons:ro
   komf:
     restart: unless-stopped
-    image: sndxr/komf@sha256:88111b8a3ca83ce17f341fc63c1908388015e5b33fd08b1baf0d1eeaa026e176
+    image: sndxr/komf:latest@sha256:88111b8a3ca83ce17f341fc63c1908388015e5b33fd08b1baf0d1eeaa026e176
     ports: ["127.0.0.1:8085:8085"]
     volumes: ["komf:/config"]
     entrypoint: ["/bin/sh", "-ec"]
@@ -39,6 +39,7 @@ services:
           umask 077
           echo '{"komga":{"baseUri":"http://komga:25600"}}' > /config/application.yml
         fi
+        echo '276022b45578d933e8047be63bfdd4123c80979ded8b2f0986507fdaf0840093  komf-app-1.0.0-SNAPSHOT-all.jar' | sha256sum -c -
         exec java -jar komf-app-1.0.0-SNAPSHOT-all.jar
 volumes:
   suwayomi:

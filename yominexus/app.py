@@ -24,7 +24,7 @@ import series_ui
 import assembly_settings
 from requests_manager import Manager as RequestsManager
 from requests_manager import ModuleAccessDenied, module_allowed, source_allowed
-from requests_manager import NoChaptersAvailable
+from requests_manager import NoChaptersAvailable, REQUEST_ADMIN
 from requests_manager import LOCK as REQUESTS_LOCK
 from requests_manager import chapter_availability, chapter_coverage, related_series_requests, registered_chapters
 from direct_reader import Reader as DirectReader
@@ -42,8 +42,10 @@ from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+from urllib.request import Request
+from yn_runtime.bridge import bridge_target, identifier, jellyfin_frame_origin, render_bridge
+from yn_runtime.http_client import CLIENT, request
 
 
 class LocalizedPool(ThreadPoolExecutor):
@@ -57,7 +59,7 @@ HTTP_LOG_LOCK = threading.Lock()
 SERVICES = ("komga", "suwayomi", "jellyfin", "komf")
 FRENCH_PRIORITIES = ("aniverse", "mangasoriginesfr", "sushiscan", "lelmanga")
 ENGLISH_PRIORITIES = ('weebcentral', 'mangapill', 'mangadex', 'mangafire', 'mangaplusbyshueisha', 'mangabat')
-ID = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
+
 from contextvars import ContextVar
 CSRF_CONTEXT = ContextVar("admin_csrf", default="")
 
@@ -81,47 +83,6 @@ KOMGA_IMAGE_CACHE = OrderedDict()
 KOMGA_IMAGE_LOCK = threading.Lock()
 KOMGA_IMAGE_CACHE_LIMIT = 96 * 1024 * 1024
 KOMGA_IMAGE_CACHE_BYTES = 0
-
-
-def jellyfin_frame_origin():
-    origin = os.environ.get("MANGA_JELLYFIN_FRAME_ORIGIN", "")
-    return origin if re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin) else ""
-
-
-
-@lru_cache(maxsize=4)
-def render_bridge(enabled, requests_enabled, mapping, webtoon_enabled, frame_origin, language='fr'):
-    code = ""
-    if enabled:
-        hashes = [hashlib.sha256(key.encode()).hexdigest() for key, _ in mapping]
-        code = (ROOT / "bridge.js").read_text(encoding="utf-8")
-        code = code.replace("/* MAPPED_ITEMS */ []", json.dumps(hashes))
-        komga_books = [hashlib.sha256(key.encode()).hexdigest()
-                       for key, value in mapping
-                       if bridge_target(value)[0] == "/read-komga"]
-        code = code.replace("/* KOMGA_BOOKS */ []", json.dumps(komga_books))
-        vertical_books = [hashlib.sha256(key.encode()).hexdigest()
-                          for key, value in mapping
-                          if value.startswith("webtoon-komga:")]
-        code = code.replace("/* WEBTOON_BOOKS */ []", json.dumps(vertical_books))
-        code = code.replace("/* WEBTOON_BRIDGE */ false", json.dumps(webtoon_enabled))
-        code = code.replace("/* FRAME_ORIGIN */ null", json.dumps(frame_origin))
-        code = code.replace("/* REQUESTS_ENABLED */ false", json.dumps(requests_enabled))
-        if requests_enabled:
-            direct_code = (ROOT / "direct-reader.js").read_text(encoding="utf-8")
-            direct_code = direct_code.replace('/* DIRECT_READER_CSS */ ""',
-                json.dumps((ROOT / "direct-reader.css").read_text(encoding="utf-8")))
-            code = direct_code + "\n" + code
-    code = i18n.javascript(code, language)
-    body = code.encode("utf-8")
-    return body, 'W/"' + hashlib.sha256(body).hexdigest() + '"'
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-CLIENT = build_opener(NoRedirect())
 
 
 class DatabaseConnection(sqlite3.Connection):
@@ -489,35 +450,6 @@ def save_volume_plan(form):
         raise ValueError(_l('Ce tome existe déjà pour cette série et cette édition.')) from error
 
 
-def identifier(value):
-    if not ID.fullmatch(value):
-        raise ValueError(_l('Identifiant invalide.'))
-    return value
-
-
-BRIDGE_TARGETS = {
-    "komga-serie": ("/komga", "series", False),
-    "komga-tome": ("/read-komga", "id", False),
-    "suwayomi-manga": ("/chapters", "id", False),
-    "suwayomi-chapitre": ("/read-suwayomi", "id", False),
-    "webtoon-komga": ("/read-komga", "id", True),
-    "webtoon-suwayomi": ("/read-suwayomi", "id", True),
-}
-
-
-def bridge_target(value):
-    kind, sep, item = value.partition(":")
-    if not sep:
-        kind, item = "komga-serie", kind
-    if kind not in BRIDGE_TARGETS:
-        raise ValueError(_l('Type de lecteur inconnu dans une correspondance Jellyfin.'))
-    identifier(item)
-    if "suwayomi" in kind and (not item.isascii() or not item.isdecimal() or not 1 <= int(item) <= 2147483647):
-        raise ValueError(_l('Un identifiant Suwayomi doit être un entier positif.'))
-    path, key, vertical = BRIDGE_TARGETS[kind]
-    return path, {key: item, **({"vertical": "1"} if vertical else {})}
-
-
 def server_url(value):
     parsed = urlsplit(value.rstrip("/"))
     if (
@@ -528,44 +460,6 @@ def server_url(value):
         raise ValueError(_l('Saisis une adresse HTTP(S) de serveur valide.'))
     parsed.port
     return value.rstrip("/")
-
-
-def request(service, path, payload=None, image=False, jellyfin_token=None, archive_limit=0, consume=None, method=None, timeout=12):
-    if not service.get("url"):
-        raise ValueError(_l('Configure d’abord cette connexion dans Administration.'))
-    base = service["url"]
-    target = urljoin(base + "/", path)
-    if urlsplit(target)[:2] != urlsplit(base)[:2]:
-        raise ValueError(_l('Le serveur a renvoyé une page sur une origine différente.'))
-    headers = {"Accept": "image/*" if image else "application/zip, application/octet-stream" if archive_limit or consume else "application/json"}
-    if jellyfin_token:
-        headers["Authorization"] = f'MediaBrowser Token="{jellyfin_token}"'
-    elif service.get("mode") == "basic":
-        values = f'{service.get("user", "")}:{service.get("secret", "")}'
-        headers["Authorization"] = "Basic " + base64.b64encode(values.encode()).decode()
-    elif service.get("mode") == "bearer":
-        headers["Authorization"] = "Bearer " + service["secret"]
-    elif service.get("mode") == "key":
-        headers["X-API-Key"] = service["secret"]
-    data = None
-    if payload is not None:
-        data = json.dumps(payload).encode()
-        headers["Content-Type"] = "application/json"
-    with CLIENT.open(Request(target, data=data, headers=headers, method=method), timeout=timeout) as response:
-        if consume is not None:
-            return consume(response)
-        media = response.headers.get_content_type()
-        limit = (archive_limit or (16 if image else 4)) * 1024 * 1024
-        body = response.read(limit + 1)
-        if len(body) > limit:
-            raise ValueError(_l('Réponse trop volumineuse.'))
-        if image:
-            if media == "image/jpg":
-                media = "image/jpeg"
-            if media not in {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}:
-                raise ValueError(_l('Le lecteur a reçu un format d’image non pris en charge.'))
-            return media, body
-        return body if archive_limit else json.loads(body) if body else None
 
 
 def graph(service, query, variables=None, *, timeout=12):
@@ -1547,10 +1441,6 @@ def requests_manager(settings):
             settings.get("suwayomi", {}), identifier(series), manga, structured=True)[1])
 
 
-REQUEST_ADMIN = {"Id": "manga-manager-admin", "Name": "Administration YomiNexus",
-                 "Policy": {"IsAdministrator": True}}
-
-
 def operation_summary(settings):
     manager = requests_manager(settings)
     with manager.db() as db:
@@ -2313,6 +2203,7 @@ class App(BaseHTTPRequestHandler):
                 if action == "policy":
                     manager = requests_manager(load())
                     manager.save_policy({"policy": {"version": int(form["version"]),
+                        "adminQuotaExempt": "adminQuotaExempt" in form,
                         "automatic": "automatic" in form, "paused": "paused" in form,
                         "allUsers": form.get("userMode") == "all", "allSources": form.get('sourceMode') == 'all' if 'sourceMode' in form else "allSources" in form,
                         "users": fields.get("users", []), "sources": fields.get("sources", []),

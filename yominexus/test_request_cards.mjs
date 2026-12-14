@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
-const source = readFileSync(new URL('./bridge.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('./bridge-requests.js', import.meta.url), 'utf8');
 const icon = source.slice(source.indexOf('    function jellyfinPlayIcon('), source.indexOf('    function protectModuleKeyboard('));
 const start = source.indexOf('        function showSearch(data)');
 const render = source.slice(start, source.indexOf('        async function savePreference(', start));

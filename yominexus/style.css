@@ -275,3 +275,5 @@ section[id] { scroll-margin-top: 1rem; }
 .mm-tome-missing .mm-volume-state { color: #ffd28c; }
 .mm-tome-conflict .mm-volume-state { color: #ffb5b5; }
 .mm-tome-review .mm-volume-state { color: #b4dcf7; }
+
+.mm-auto-plan .mm-split-warning{padding:12px 16px;border-left:3px solid #e6b455;background:rgba(230,180,85,.09);overflow-wrap:anywhere}

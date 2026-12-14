@@ -12,6 +12,9 @@ from urllib.parse import urlencode, urlsplit
 from html import escape
 from zipfile import ZipFile, BadZipFile
 from xml.etree import ElementTree
+from yn_runtime.volume_rules import (label, separate_extras, associate_numberless_bonus,
+                                     reliable_reference, continuous_boundaries, unavailable_fraction,
+                                     decimal_layout, edition_option)
 import tome_jobs
 import chapter_retirement
 import work_identity
@@ -32,14 +35,11 @@ def read(manager, item):
 
 
 def save(manager, item, plan):
+    if plan.get('version') == 24 and 'file_snapshot' not in plan:
+        plan['file_snapshot'] = file_snapshot(plan)
     with manager.db() as db:
         db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key(manager, item), json.dumps(plan)))
     return plan
-
-
-def label(value):
-    n = number(value)
-    return format(n.normalize(), 'f') if n is not None else None
 
 
 def title_key(value):
@@ -128,7 +128,7 @@ def archive_hint(path, chapter_number):
         metadata = ElementTree.fromstring(data)
         if number(metadata.findtext('Number')) != number(chapter_number):
             return None
-        return label(metadata.findtext(_l('Volume')))
+        return label(metadata.findtext('Volume'))
     except (OSError, KeyError, BadZipFile, ElementTree.ParseError, RuntimeError, NotImplementedError):
         return None
 
@@ -148,6 +148,7 @@ def inventory(manager, item):
         sources.append(source)
         try:
             folder = downloaded_series_folder(root, row['source_name'], row['title'])
+            source['folder'] = str(folder.relative_to(root))
             index = chapter_archive_index(folder)
         except ValueError:
             folder, index = None, ({}, {})
@@ -239,94 +240,10 @@ def chapter_unit_review(units):
     return review
 
 
-def separate_extras(row, reference, extras, enabled):
-    """Leave internal decimal chapters standalone for an explicit, continuous table."""
-    if (not enabled or row.get('gaps') or row.get('unnumbered_extra')
-            or reference.get('name') != 'Wikipédia' or reference.get('origin') != 'chapter_table'):
-        return False
-    chapters = row['chapters']
-    if len(chapters) < 2 or not all(str(n).isdecimal() for n in chapters):
-        return False
-    start = int(chapters[0])
-    return (all(int(n) == start + i for i, n in enumerate(chapters))
-            and all(start < number(n) < int(chapters[-1]) and number(n) % 1 for n in extras))
-
-
-def associate_numberless_bonus(row, entries, chosen, assigned, allow_inference=False):
-    """Resolve one listed extra with explicit evidence or the opted-in half chapter rule."""
-    if row.get('unnumbered_extra') != 1 or row.get('conflicts'):
-        return False
-    principal = [chosen.get(n) for n in row['chapters']]
-    if not principal or any(not entry for entry in principal):
-        return False
-    sources = {entry['manga_id'] for entry in principal}
-    if len(sources) != 1:
-        return False
-    last = number(row['chapters'][-1])
-    next_chapter = int(last) + 1
-    kind = row.get('extra_kind', 'bonus')
-    if kind == 'ambiguous':
-        return False
-    if kind in ('final', 'epilogue'):
-        # Only a single trailing entry beyond the last listed chapter can be inferred.
-        trailing = [n for n in entries if number(n) > last]
-        if (not allow_inference or len(trailing) != 1 or any(number(n) > last for n in assigned)
-                or last != int(last)):
-            return False
-        n = trailing[0]
-        if len(entries[n]) != 1 or number(n) not in (last + number('0.5'), last + 1):
-            return False
-        entry = entries[n][0]
-        if (entry.get('manga_id') not in sources or entry.get('hint') not in (None, row['volume'])
-                or entry.get('volume_conflict') or entry.get('conflict') or not entry.get('unit')
-                or chosen.get(n) != entry):
-            return False
-        name = entry.get('name','').strip()
-        generic = re.fullmatch(r'(?:chapter|chapitre)\s+(\d+(?:[.,]\d+)?)(?:\s+ch\.\s*(\d+(?:[.,]\d+)?))?', name, re.I)
-        if not ((generic and all(number(v) == number(n) for v in generic.groups() if v))
-                or re.fullmatch(r'final chapter|last chapter|dernier chapitre|chapitre final|[eé]pilogue', name, re.I)):
-            return False
-        row.update(chapters=[*row['chapters'], n], gaps=False, inferred_bonus=n)
-        assigned.add(n)
-        return True
-    matches, fallback = [], []
-    for n, options in entries.items():
-        if n in assigned or not last < number(n) < next_chapter:
-            continue
-        for entry in options:
-            if entry['manga_id'] not in sources:
-                continue
-            name = entry.get('name', '')
-            fallback.append((n, entry))
-            if not re.search(r'\b(?:bonus|omake|special episode|special chapter|extra chapter|chapitre spécial|épisode spécial)\b', name, re.I):
-                continue
-            mentions = {label(match) for match in
-                        re.findall(r'\b(?:tome|vol(?:ume)?)\.?\s*(\d{1,4})\b', name, re.I)}
-            if entry.get('hint'):
-                mentions.add(entry['hint'])
-            if mentions == {row['volume']}:
-                matches.append((n, entry))
-    inferred = False
-    if not matches and allow_inference and len(fallback) == 1:
-        n, entry = fallback[0]
-        generic = re.fullmatch(r'(?:chapter|chapitre)\s+(\d+[.,]\d+)(?:\s+ch\.\s*(\d+[.,]\d+))?',
-                               entry.get('name', '').strip(), re.I)
-        if (number(n) == last + number('0.5') and generic
-                and all(number(value) == number(n) for value in generic.groups() if value)
-                and entry.get('hint') in {None, row['volume']}):
-            matches = fallback
-            inferred = True
-    if len(matches) != 1:
-        return False
-    n, entry = matches[0]
-    if entry.get('conflict') or not entry.get('unit') or chosen.get(n) != entry:
-        return False
-    row['chapters'] = [*row['chapters'], n]
-    row['gaps'] = False
-    if inferred:
-        row['inferred_bonus'] = n
-    assigned.add(n)
-    return True
+def identity_scope(manager, item):
+    return [manager.settings.get('komga', {}).get('url'),
+            manager.settings.get('assembly', {}).get('komga_library'),
+            item.get('manga_id'), item.get('title'), item.get('edition')]
 
 
 def catalog_identity(manager, item):
@@ -342,7 +259,13 @@ def catalog_identity(manager, item):
     try:
         data = manager.request(settings['komga'], 'api/v1/series?' + urlencode({'search': title, 'size': 30}))
     except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        cached = read(manager, item)
+        previous = cached.get('catalog_identity', {})
+        confirmed = None
+        if cached.get('identity_scope') == identity_scope(manager, item):
+            confirmed = previous.get('mangadex')
+        work_identity.validate(source_refs, confirmed)
+        return {'komga_unavailable': True, 'mangadex': next(iter(source_refs), confirmed)}
     refs, identities = set(), []
     for series in data.get('content', []):
         metadata = series.get('metadata', {})
@@ -439,7 +362,7 @@ def reference_from_titles(manager, item):
     return str(uuid.UUID(matches[0]['id']))
 
 
-def external_contents(manager, item):
+def external_contents(manager, item, identity=None):
     if manager.settings.get('komf', {}).get('url'):
         import assembly_settings
         try:
@@ -449,7 +372,11 @@ def external_contents(manager, item):
         if not enabled.get('mangaDex', {}).get('enabled'):
             return ([], {}, _l('MangaDex désactivé dans Komf ; aucun sommaire externe demandé.'))
     service = {'url': 'https://api.mangadex.org', 'mode': 'none'}
-    provider = known_reference(manager, item)
+    if identity is None:
+        identity = catalog_identity(manager, item)
+    provider = identity.get('mangadex')
+    if not provider and identity.get('komga_unavailable'):
+        return [], {}, _l('Komga indisponible. Recherche MangaDex par titre différée.')
     if provider and not work_identity.matches_mangadex_title(manager.request, provider, item['title']):
         return [], {'rejected_id': provider}, _l('Le titre MangaDex ne correspond pas à la série. Vérifiez le lien Komga.')
     origin = 'catalogue' if provider else 'titles'
@@ -497,6 +424,12 @@ def correct_catalogue_membership(provider, rows):
             row['membership_correction'] = 'https://reincarnated-as-the-7th-prince.fandom.com/wiki/Manga_Chapter_023'
 
 
+def compatible_edition(current, saved):
+    # Older plans have no edition. They remain suggestions, never approvals.
+    def normalized(value):
+        return ' '.join(unicodedata.normalize('NFKC', value or '').casefold().split())
+    left, right = normalized(current), normalized(saved)
+    return not left or not right or left == right
 def registered_contents(manager, item):
     """Recover stored plans and executed recipes for this exact series, without approving them."""
     wanted = {title_key(item['title']), title_key(series_target(manager.database,item))}
@@ -511,13 +444,18 @@ def registered_contents(manager, item):
     with manager.db() as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if 'volume_plans' in tables:
-            for title, volume, chapters, reference in db.execute('SELECT series,volume,chapters,references_text FROM volume_plans'):
-                if title_key(title) in wanted:
+            columns = {r[1] for r in db.execute('PRAGMA table_info(volume_plans)')}
+            edition_column = 'edition' if 'edition' in columns else 'NULL'
+            for title, volume, chapters, reference, edition in db.execute(
+                    'SELECT series,volume,chapters,references_text,' + edition_column + ' FROM volume_plans'):
+                if title_key(title) in wanted and compatible_edition(item.get('edition'), edition):
                     add(volume,json.loads(chapters),reference)
         if 'mm_tome_jobs' in tables:
             for raw in db.execute("SELECT recipe FROM mm_tome_jobs WHERE state!='error'"):
                 recipe = json.loads(raw[0])
-                if recipe.get('server') == manager.server and title_key(recipe.get('reading_series') or recipe.get('title','')) in wanted:
+                if (recipe.get('server') == manager.server
+                        and title_key(recipe.get('reading_series') or recipe.get('title','')) in wanted
+                        and compatible_edition(item.get('edition'), recipe.get('edition'))):
                     add(recipe['volume'],recipe['chapters']+recipe.get('missing_chapters',[]),' ; '.join(recipe.get('sources',[])))
     if not choices:
         return [], {}, ''
@@ -576,86 +514,51 @@ def mark_final_volume(manager, reference, rows, chosen):
         return
 
 
-def reliable_reference(row, rows, entries):
-    """Only trust a fresh, complete mapping with unambiguous boundaries."""
-    ref = row['reference']
-    if (row['origin'] != 'reference' or not ref.get('id') or len(row['providers']) != 1
-            or any(row.get(k) for k in ('missing', 'conflicts', 'unit_review', 'gaps',
-                                        'bonus_unidentified', 'provider_hint_differences'))
-            or not row['chapters'] or len(row['units']) != len(row['chapters'])):
-        return False
-    if ref.get('name') != 'MangaDex' or ref.get('origin') not in ('catalogue', 'titles'):
-        return False
-    from volume_workflow import EDITORIAL_CONTENTS
-    official = EDITORIAL_CONTENTS.get(ref['id'], {}).get(row['volume'])
-    if official:
-        return tuple(row['chapters']) == official[2]
-    return continuous_boundaries(row, rows, entries)
+def file_snapshot(plan):
+    """Stat source directories and selected inputs without reopening the archives."""
+    root = Path(os.environ.get('MANGA_ASSEMBLY_SOURCES', '/sources')).resolve()
+    paths = {Path(s['folder']) for s in plan.get('sources', []) if s.get('folder')}
+    for row in plan.get('volumes', []):
+        for unit in row.get('units', []):
+            if unit.get('folder') and unit.get('file'):
+                paths.add(Path(unit['folder']) / unit['file'])
+    digest = hashlib.sha256()
+    for relative in sorted(paths):
+        try:
+            path = root / relative
+            if relative.is_absolute() or '..' in relative.parts or not path.resolve().is_relative_to(root):
+                return 'invalid'
+            stat = path.lstat()
+            signature = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+        except (OSError, RuntimeError):
+            signature = None
+        digest.update(json.dumps([str(relative), signature]).encode())
+    return digest.hexdigest()
 
 
-def continuous_boundaries(row, rows, entries):
-    ref = row['reference']
-    chapters = list(map(number, row['chapters']))
-    v = number(row['volume'])
-    if (v != int(v) or len(chapters) < 2 or chapters[0] < 1
-            or any(n != int(n) or n != chapters[0] + i for i, n in enumerate(chapters))
-            or any(chapters[0] <= number(n) <= chapters[-1] and n not in row['chapters'] for n in entries)):
-        return False
-    boundaries = {r['volume']: r['chapters'] for r in rows
-                  if r['chapters'] and r.get('reference', ref) == ref and not r.get('conflicts')}
-    previous = boundaries.get(str(int(v)-1))
-    following = boundaries.get(str(int(v)+1))
-    end_known = (number(following[0]) == chapters[-1] + 1 if following
-                 else row.get('final_confirmed') and not any(number(n) > chapters[-1] for n in entries))
-    return bool(end_known
-                and (chapters[0] == 1 if v == 1 else previous and number(previous[-1]) == chapters[0]-1))
-
-
-def unavailable_fraction(n, entries, chosen):
-    return bool(number(n) % 1 and n not in chosen and all(
-        e.get('downloaded') is False and not e.get('unit') and not e.get('conflict')
-        for e in entries.get(n, [])))
-
-
-def decimal_layout(row, rows, ref, entries, chosen):
-    """Compare integer boundaries, preserving all explicitly mapped files."""
-    from volume_workflow import EDITORIAL_CONTENTS
-    if (ref.get('name') != 'MangaDex' or ref.get('origin') not in ('catalogue', 'titles')
-            or not ref.get('id') or row['volume'] in EDITORIAL_CONTENTS.get(ref['id'], {})
-            or row.get('gaps') or row.get('conflicts') or row.get('unnumbered_extra')):
-        return None
-    def core(r):
-        return [n for n in r['chapters'] if not number(n) % 1]
-    main = core(row)
-    if (not main or row['chapters'][0] != main[0]
-            or not any(r['volume'] == row['volume'] and r['chapters'] == row['chapters']
-                       and r.get('reference', ref) == ref for r in rows)):
-        return None
-    nearby = [dict(r, chapters=core(r)) for r in rows
-              if abs(number(r['volume']) - number(row['volume'])) <= 1
-              and r['chapters'] and r['chapters'][0] in core(r)]
-    if not continuous_boundaries(dict(row, reference=ref, chapters=main), nearby,
-                                 {n for n in entries if not number(n) % 1}):
-        return None
-    omitted = [n for n in row['chapters'] if n not in chosen]
-    if any(not unavailable_fraction(n, entries, chosen) for n in omitted):
-        return None
-    if len({chosen[n]['unit']['manga_id'] for n in row['chapters'] if n in chosen}) != 1:
-        return None
-    return omitted
-
-
+def source_ready(row):
+    return bool(row['closed'] and len(row['providers']) == 1 and row['chapters']
+                and len(row['units']) == len(row['chapters'])
+                and not any(row.get(k) for k in ('missing', 'conflicts', 'unit_review', 'gaps',
+                                                 'bonus_unidentified', 'provider_hint_differences')))
 def prepare(manager, item, force=False):
     cached = read(manager, item)
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
     optional = bool(manager.settings.get('assembly', {}).get('optional_fractions'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 23 and cached.get('optional_fractions') == optional and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if (not force and cached.get('version') == 24 and cached.get('optional_fractions') == optional
+            and cached.get('catalog_identity') == identity and cached.get('identity_scope') == identity_scope(manager, item)
+            and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus
+            and cached.get('checked', 0) > time.time() - 300
+            and cached.get('file_snapshot') == file_snapshot(cached)):
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=23, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=24, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan['identity_scope'] = identity_scope(manager, item)
+    if identity.get('komga_unavailable'):
+        warnings.append(_l('Komga indisponible. Nouvelle vérification au prochain passage.'))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -708,7 +611,7 @@ def prepare(manager, item, force=False):
         if not external:
             wiki_detail = detail
             try:
-                external, reference, detail = external_contents(manager, item)
+                external, reference, detail = external_contents(manager, item, identity)
             except (OSError, ValueError, KeyError, TypeError):
                 detail = _l('Références externes indisponibles.')
             if not external and saved_rows:
@@ -849,7 +752,7 @@ def prepare(manager, item, force=False):
                 row['conflicts'].append(n)
         if len(langs) > 1:
             row['conflicts'].append(_l('Langues différentes'))
-        row['auto_ready'] = row['origin'] == 'source' and row['closed'] and not row['gaps'] and len(row['providers']) == 1
+        row['auto_ready'] = False
         row['reference'] = row.get('reference',plan['reference'])
         row['fingerprint'] = contents_fingerprint(manager,item,sources,row,row['reference'])
         with manager.db() as db:
@@ -864,6 +767,8 @@ def prepare(manager, item, force=False):
         row['unit_review'] = chapter_unit_review(row['units'])
         if alternatives and not row['approved']:
             row['conflicts'].append(_l('Sommaires différents entre fournisseur et référence ; édition à vérifier.'))
+        if row['origin'] == 'source':
+            row['auto_ready'] = source_ready(row)
         if (not row['approved'] and row['volume'] not in confirmed
                 and any(r['volume'] == row['volume'] and r['chapters'] == row['chapters']
                         for r in plan['reference_rows'])):
@@ -885,23 +790,6 @@ def prepare(manager, item, force=False):
         plan['detail'] = (_l('Découpage des fournisseurs détecté.') if rows[0]['origin'] == 'source' else _l('Référence trouvée automatiquement. Vérifiez le sommaire complet et l’édition avant validation.'))
     return save(manager, item, plan)
 
-
-def edition_option(plan, row):
-    missing = row.get('missing', [])
-    extras = row.get('unassigned_extras', [])
-    if (not missing or row.get('approved') or row.get('conflicts') or row.get('unit_review')
-            or row.get('provider_hint_differences') or row.get('unnumbered_extra')
-            or row.get('reference', {}).get('name') != 'MangaDex'
-            or set(missing).intersection(plan.get('downloaded_numbers', []))
-            or any(number(n) == int(number(n)) for n in missing + extras)):
-        return None
-    kept = [n for n in row['chapters'] if n not in missing]
-    integers = [number(n) for n in kept if number(n) == int(number(n))]
-    if (not integers or any(b != a + 1 for a, b in zip(integers, integers[1:]))
-            or kept != [u['number'] for u in row['units']]):
-        return None
-    signature = [row['fingerprint'], missing, extras, kept]
-    return 'edition-' + hashlib.sha256(json.dumps(signature).encode()).hexdigest(), kept
 
 def approve(manager, item, fingerprint, confirmed):
     if confirmed != 'yes':
@@ -1040,6 +928,30 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
     return _l('Tomes déjà pris en charge.') if existing else plan.get('detail') or _l('Aucun découpage de tome exploitable.')
 
 
+def possible_split_volumes(plan):
+    """Display hint only. Look for repeated subdivisions across volume boundaries."""
+    fractions = {}
+    owners = {}
+    for row in plan.get('volumes', []):
+        values = set(row.get('chapters', []))
+        for field in ('omitted_fractions', 'standalone_extras', 'unassigned_extras'):
+            values.update(row.get(field, []))
+        values.update(row.get('reference', {}).get('omitted_fractions', []))
+        for value in values:
+            n = number(value)
+            if n is not None and n >= 1 and n % 1:
+                base = int(n)
+                fractions.setdefault(base, set()).add(n)
+                owners.setdefault(base, set()).add(row['volume'])
+    flagged = set()
+    for base, parts in fractions.items():
+        if base + 1 not in fractions:
+            continue
+        if base + 2 in fractions:
+            flagged.update((base, base + 1, base + 2))
+        elif len(parts) >= 2 and len(fractions[base + 1]) >= 2:
+            flagged.update((base, base + 1))
+    return sorted({v for base in flagged for v in owners[base]}, key=number)
 def panel(manager, item, csrf, show_volumes=True):
     esc = lambda value: escape(str(value), quote=True)
     plan = read(manager, item)
@@ -1065,6 +977,13 @@ def panel(manager, item, csrf, show_volumes=True):
         body += '<p><a href="/admin/series?request_id=' + str(item['id']) + _l('&amp;panel=tomes&amp;change_reference=1#tomes">Choisir une autre référence</a></p>')
         if plan.get('warnings'):
             body += _l('<details><summary>Points à vérifier</summary><ul>') + ''.join(('<li>' + esc(translate_status(w)) + '</li>' for w in plan['warnings'])) + '</ul></details>'
+        split_volumes = possible_split_volumes(plan)
+        if split_volumes and show_volumes:
+            body += ('<p class="mm-split-warning" role="note"><strong>⚠ '
+                     + _l('Fractionnement possible · tomes concernés : ')
+                     + esc(', '.join(split_volumes)) + '</strong><br>'
+                     + _l('Plusieurs chapitres consécutifs ont des subdivisions décimales. Vérifiez que le récit est complet. Cet avertissement ne bloque pas l’assemblage.')
+                     + '</p>')
         body += '<div class="mm-auto-volumes">'
         for row in (display_volumes(plan.get('volumes', [])) if show_volumes else []):
             if row.get('unknown_contents'):

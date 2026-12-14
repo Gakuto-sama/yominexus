@@ -23,6 +23,26 @@ class TomeAcceptanceTests(unittest.TestCase):
             auto.process(self.settings,self.manager,self.item,self.manager.graph)
         return enqueue
 
+    def test_split_warning_does_not_change_assembly(self):
+        import i18n
+        self.settings['assembly']['optional_fractions'] = True
+        self.row['omitted_fractions'] = ['1.1','1.2','2.1','2.2']
+        before = self.process().call_args.kwargs['approved_recipe']
+        auto.save(self.manager, self.item, self.plan)
+        for lang, text in [('fr','Fractionnement possible'), ('en','Possible split chapters')]:
+            with i18n.using(lang):
+                self.assertIn(text, auto.panel(self.manager, self.item, 'csrf'))
+        self.assertEqual(self.plan, auto.read(self.manager, self.item))
+        self.assertEqual(before, self.process().call_args.kwargs['approved_recipe'])
+        self.assertTrue(before['optional_fractions'])
+        self.assertEqual(before['chapters'], ['1','2'])
+
+    def test_split_pattern_spans_volumes_and_ignores_isolated_extras(self):
+        rows = [dict(volume='9', chapters=['3','3,5','4','4.5']),
+                dict(volume='10', chapters=['5'], omitted_fractions=['5.5'])]
+        self.assertEqual(auto.possible_split_volumes(dict(volumes=rows)), ['9','10'])
+        for values in (['3.5','7.5'], ['1.1','1.2'], ['1.5','1,5','2.5'], ['1','2','3']):
+            self.assertEqual(auto.possible_split_volumes(dict(volumes=[dict(volume='1', chapters=values)])), [])
     def test_explicit_option_accepts_complete_wikipedia_without_claiming_edition_confirmation(self):
         enqueue=self.process()
         recipe=enqueue.call_args.kwargs['approved_recipe']
