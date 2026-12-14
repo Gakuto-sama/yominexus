@@ -89,7 +89,7 @@ def panel(settings, csrf, request):
     optional = ' checked' if settings.get('assembly', {}).get('optional_fractions') else ''
     option += '<label><input type="checkbox" name="optional_fractions" value="yes"' + optional + '>'
     option += _l('Intégrer les chapitres décimaux disponibles et ignorer les absents (bonus, épisodes spéciaux…)') + '</label>'
-    option += '<p>' + _l('Un chapitre comme 44,5 peut aussi faire partie du récit. Pour toutes les séries, cette option permet de l’ignorer s’il n’est pas téléchargé et si le découpage est fiable. Un 44,5 hors sommaire rejoint le tome du chapitre 44 si la source et la numérotation concordent. Les chapitres entiers restent obligatoires.') + '</p>'
+    option += '<p>' + _l('Un chapitre comme 44,5 peut aussi faire partie du récit. Pour toutes les séries, cette option permet de l’ignorer s’il n’est pas téléchargé et si le découpage est fiable. Un 44,5 hors sommaire rejoint le tome du chapitre 44 si la source et la numérotation concordent. Un bonus indiqué avec un chapitre ne nécessite pas de fichier séparé. Les chapitres entiers restent obligatoires.') + '</p>'
     body = body.replace(_l('<button>Enregistrer l’automatisation</button>'), option + _l('<button>Enregistrer l’automatisation</button>'))
     summaries=settings.get('tome_summaries',{})
     retirement = settings.get('chapter_retirement', {})

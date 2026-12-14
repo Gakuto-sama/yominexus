@@ -630,11 +630,11 @@ def prepare(manager, item, force=False):
     optional = bool(manager.settings.get('assembly', {}).get('optional_fractions'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 22 and cached.get('optional_fractions') == optional and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if not force and cached.get('version') == 23 and cached.get('optional_fractions') == optional and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=22, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=23, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -753,6 +753,13 @@ def prepare(manager, item, force=False):
             continue
         if row.get('unnumbered_extra'):
             row['bonus_unidentified'] = not associate_numberless_bonus(row, entries, chosen, assigned_numbers, infer_bonus)
+            ref = row.get('reference', plan['reference'])
+            # Only "Chapter N + Omake/Bonus" has no separate extra_kind.
+            if (optional and row['bonus_unidentified'] and row['unnumbered_extra'] == 1
+                    and 'extra_kind' not in row and not row['conflicts']
+                    and ref.get('name') == 'Wikipédia' and ref.get('origin') == 'chapter_table'
+                    and all(n in chosen for n in row['chapters'])):
+                row.update(bonus_unidentified=False, gaps=False, attached_bonus=True)
             if row['bonus_unidentified']:
                 warnings.append(f"{_l('Tome ')}{row['volume']}{_l(' : bonus à identifier. Vérifiez le sommaire de cette édition.')}")
         layout = None
@@ -907,7 +914,8 @@ def accepts_unconfirmed_edition(settings, plan, row):
     policy = settings.get('assembly', {})
     wiki = reference.get('name') == 'Wikipédia' and reference.get('origin') == 'chapter_table'
     allowed = (wiki and policy.get('accept_unconfirmed_edition')
-               and (not row.get('omitted_fractions') or policy.get('optional_fractions')))
+               and (not (row.get('omitted_fractions') or row.get('attached_bonus'))
+                    or policy.get('optional_fractions')))
     if reference.get('name') == 'MangaDex' and row.get('decimal_policy'):
         allowed = policy.get('optional_fractions')
     return bool(allowed
@@ -965,7 +973,9 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
         omitted = row.get('omitted_fractions') or reference.get('omitted_fractions')
         if row.get('included_extras'):
             recipe['included_extras'] = row['included_extras']
-        if omitted or row.get('decimal_policy') or row.get('standalone_extras') or row.get('included_extras'):
+        if row.get('attached_bonus'):
+            recipe['attached_bonus'] = True
+        if omitted or row.get('decimal_policy') or row.get('standalone_extras') or row.get('included_extras') or row.get('attached_bonus'):
             recipe['optional_fractions'] = True
             recipe['omitted_fractions'] = omitted or []
         if row.get('inferred_bonus') and not approved:
@@ -1044,6 +1054,8 @@ def panel(manager, item, csrf, show_volumes=True):
             body += _l('<p>Sommaire ') + (_l('trouvé sur ') + esc(_l('Wikipédia') if reference.get('name') == 'Wikipédia' else reference.get('name', _l('la source'))) if row['origin'] == 'reference' else _l('fourni par la source')) + ' : ' + esc(', '.join(row['chapters'])) + '</p>'
             if row['approved']:
                 body += _l('<p>Sommaire validé pour cette édition · conservé en priorité.</p>')
+            if row.get('attached_bonus'):
+                body += '<p>' + _l('Bonus indiqué avec un chapitre : fichier séparé facultatif. Présence des pages bonus non vérifiée.') + '</p>'
             if row.get('omitted_fractions'):
                 body += '<p>' + _l('Décimaux non téléchargés, non inclus : ') + esc(', '.join(row['omitted_fractions'])) + '</p>'
             if row.get('included_extras'):
