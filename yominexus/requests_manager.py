@@ -246,6 +246,31 @@ def catalogue_number(chapter):
     return number if number.is_finite() else None
 
 
+def preferred_chapter_ids(catalogue, selected):
+    """Resolve explicit official/unofficial pairs within one source and selection."""
+    wanted = set(selected)
+    groups = {}
+    for chapter in catalogue:
+        if chapter['id'] not in wanted:
+            continue
+        n = catalogue_number(chapter)
+        if n is not None and n > 0:
+            groups.setdefault(n, []).append(chapter)
+    for n, pair in groups.items():
+        if len(pair) != 2:
+            continue
+        variants = {(c.get('scanlator') or '').strip().casefold(): c for c in pair}
+        if set(variants) != {'official', 'unofficial'}:
+            continue
+        for c in pair:
+            match = re.match(r'^(?:ch\.?|chapter|chapitre)\s*(\d+(?:[.,]\d+)?)(?=\s|$)', c.get('name') or '', re.I)
+            if not match or Decimal(match[1].replace(',', '.')) != n:
+                break
+        else:
+            wanted.discard(variants['unofficial']['id'])
+    return [cid for cid in selected if cid in wanted]
+
+
 def chapter_state(coverage, chapter):
     return coverage.get(catalogue_number(chapter), (None, None))
 
@@ -579,12 +604,12 @@ class Manager:
 
     def chapters(self, manga_id):
         data = self.graph(self.service, """mutation Chapters($id:Int!){fetchChapters(input:{mangaId:$id}){
-            chapters{id name chapterNumber isDownloaded realUrl}}}""", {"id": positive(manga_id)})
+            chapters{id name chapterNumber isDownloaded realUrl scanlator}}}""", {"id": positive(manga_id)})
         return data["fetchChapters"]["chapters"]
 
     def local_chapters(self, manga_id):
         data = self.graph(self.service, """query LocalChapters($id:Int!){manga(id:$id){
-            chapters{nodes{id name chapterNumber isDownloaded realUrl}}}}""", {"id": positive(manga_id)})
+            chapters{nodes{id name chapterNumber isDownloaded realUrl scanlator}}}}""", {"id": positive(manga_id)})
         return data["manga"]["chapters"]["nodes"]
 
     def manga_for_account(self, manga_id, account=None):
@@ -736,6 +761,8 @@ class Manager:
         available = {c["id"] for c in info["chapters"]}
         if not set(selected) <= available:
             raise ValueError(_l('Des chapitres ne font plus partie de cette source. Recharge la fiche.'))
+        if kind != 'webtoon':
+            selected = preferred_chapter_ids(info['chapters'], selected)
         key = self.fingerprint(manga_id, kind, selected, edition)
         if kind == 'complement':
             key = hashlib.sha256((key + '\n' + target_series).encode()).hexdigest()
@@ -1154,7 +1181,8 @@ class Manager:
         # Suwayomi can still flag retired inputs as downloaded after assembly.
         retired = {r['chapter_id'] for r in records.values() if r['retired']
                    and r['manga_id'] == row['manga_id'] and r['file'] in covered}
-        for chapter in chapters.values():
+        for cid in preferred_chapter_ids(catalogue, list(chapters)):
+            chapter = chapters[cid]
             if chapter['id'] in retired_ids and chapter['id'] in retired:
                 continue
             volume = native_volume_number(chapter.get('name') or '')
@@ -1594,7 +1622,7 @@ class Manager:
             if item['state'] in {'rejected','withdrawn'}:
                 raise ValueError(_l('La demande d’origine n’est plus active.'))
             data = self.graph(self.service,'''mutation Watch($id:Int!){fetchChapters(input:{mangaId:$id}){
-                chapters{id name chapterNumber isDownloaded realUrl}}}''',{'id':item['manga_id']})
+                chapters{id name chapterNumber isDownloaded realUrl scanlator}}}''',{'id':item['manga_id']})
             chapters = data['fetchChapters']['chapters']
             if not chapters:
                 raise ValueError(_l('La source ne fournit aucun chapitre ; suivi conservé.'))
@@ -1621,6 +1649,9 @@ class Manager:
             present.update(chapter for chapter, (status, _) in covered.items() if status == 'available')
             present.discard(None)
             seen = set(json.loads(watch['seen']))
+            if item['kind'] != 'webtoon':
+                preferred = set(preferred_chapter_ids(chapters, [c['id'] for c in chapters]))
+                chapters = [c for c in chapters if c['id'] in preferred]
             novel = [c for c in chapters if c['id'] not in seen and c['id'] not in held
                      and number(c) is not None and number(c) not in present]
             counts = {}

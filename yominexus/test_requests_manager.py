@@ -11,6 +11,18 @@ from zipfile import ZipFile
 from requests_manager import DEFAULT_POLICY, Manager, ModuleAccessDenied, module_allowed
 
 
+class OfficialVariantTests(unittest.TestCase):
+    def test_explicit_pair_within_selection_only(self):
+        from requests_manager import preferred_chapter_ids
+        a = dict(id=1, name='Ch. 6 - Title', chapterNumber=6, scanlator='unofficial')
+        b = dict(id=2, name='Ch. 6 - (1r0n)', chapterNumber=6, scanlator='official')
+        c = dict(id=3, name='Ch. 6.5', chapterNumber=6.5, scanlator='unofficial')
+        for catalogue in ([a,b,c], [c,b,a]):
+            self.assertEqual(preferred_chapter_ids(catalogue, [1,2,3]), [2,3])
+            self.assertEqual(preferred_chapter_ids(catalogue, [1]), [1])
+        for changed in (dict(scanlator=None), dict(name='Volume 6'), dict(name='Special 6')):
+            self.assertEqual(preferred_chapter_ids([a,dict(b,**changed)], [1,2]), [1,2])
+        self.assertEqual(preferred_chapter_ids([a,b,dict(b,id=4)], [1,2,4]), [1,2,4])
 class WorkflowTests(unittest.TestCase):
     def test_partial_webtoon_publishes_only_downloaded_selected_episodes(self):
         group = self.create(chapters=[1, 2], kind='webtoon')['requestId']
