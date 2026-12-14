@@ -862,6 +862,30 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
     return _l('Tomes déjà pris en charge.') if existing else plan.get('detail') or _l('Aucun découpage de tome exploitable.')
 
 
+def possible_split_volumes(plan):
+    """Display hint only. Look for repeated subdivisions across volume boundaries."""
+    fractions = {}
+    owners = {}
+    for row in plan.get('volumes', []):
+        values = set(row.get('chapters', []))
+        for field in ('omitted_fractions', 'standalone_extras', 'unassigned_extras'):
+            values.update(row.get(field, []))
+        values.update(row.get('reference', {}).get('omitted_fractions', []))
+        for value in values:
+            n = number(value)
+            if n is not None and n >= 1 and n % 1:
+                base = int(n)
+                fractions.setdefault(base, set()).add(n)
+                owners.setdefault(base, set()).add(row['volume'])
+    flagged = set()
+    for base, parts in fractions.items():
+        if base + 1 not in fractions:
+            continue
+        if base + 2 in fractions:
+            flagged.update((base, base + 1, base + 2))
+        elif len(parts) >= 2 and len(fractions[base + 1]) >= 2:
+            flagged.update((base, base + 1))
+    return sorted({v for base in flagged for v in owners[base]}, key=number)
 def panel(manager, item, csrf, show_volumes=True):
     esc = lambda value: escape(str(value), quote=True)
     plan = read(manager, item)
@@ -887,6 +911,13 @@ def panel(manager, item, csrf, show_volumes=True):
         body += '<p><a href="/admin/series?request_id=' + str(item['id']) + _l('&amp;panel=tomes&amp;change_reference=1#tomes">Choisir une autre référence</a></p>')
         if plan.get('warnings'):
             body += _l('<details><summary>Points à vérifier</summary><ul>') + ''.join(('<li>' + esc(translate_status(w)) + '</li>' for w in plan['warnings'])) + '</ul></details>'
+        split_volumes = possible_split_volumes(plan)
+        if split_volumes and show_volumes:
+            body += ('<p class="mm-split-warning" role="note"><strong>⚠ '
+                     + _l('Fractionnement possible · tomes concernés : ')
+                     + esc(', '.join(split_volumes)) + '</strong><br>'
+                     + _l('Plusieurs chapitres consécutifs ont des subdivisions décimales. Vérifiez que le récit est complet. Cet avertissement ne bloque pas l’assemblage.')
+                     + '</p>')
         body += '<div class="mm-auto-volumes">'
         for row in (display_volumes(plan.get('volumes', [])) if show_volumes else []):
             if row.get('unknown_contents'):
