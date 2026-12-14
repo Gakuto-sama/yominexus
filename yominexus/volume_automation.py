@@ -353,6 +353,12 @@ def reference_from_titles(manager, item, identity=None, *, recovery=False):
     query, _ = work_identity.split_edition(item['title'])
     wanted.add(title_key(query))
     data = manager.request(service, 'manga?' + urlencode({'title': query, 'limit': 100 if recovery else 20}))
+    narrowed = False
+    if recovery and '&' in query and len(anilist_ids) == 1 and data.get('total', 0) > 100:
+        # A broad ampersand search may omit the exact work. Require the independent ID.
+        alternative = ' '.join(query.replace('&', ' and ').split())
+        data = manager.request(service, 'manga?' + urlencode({'title': alternative, 'limit': 100}))
+        narrowed = True
     if recovery and (data.get('total') != len(data.get('data', [])) or len(anilist_ids) > 1):
         return None
     matches = []
@@ -367,6 +373,8 @@ def reference_from_titles(manager, item, identity=None, *, recovery=False):
             if not any(work_identity.title_key(t) == work_identity.title_key(item['title']) for t in titles):
                 continue
             linked = (attrs.get('links') or {}).get('al')
+            if narrowed and not linked:
+                return None
             if linked and anilist_ids and str(linked) not in {str(n) for n in anilist_ids}:
                 return None
             if any(tag.get('attributes', {}).get('name', {}).get('en') == 'Doujinshi'

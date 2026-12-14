@@ -330,6 +330,20 @@ class AutomationPrototypeTests(unittest.TestCase):
             with patch.object(self.manager,'graph',return_value={'manga':{}}), patch.object(self.manager,'request',return_value=data):
                 self.assertIsNone(auto.reference_from_titles(self.manager,item,{},recovery=True))
 
+    def test_ampersand_retry_requires_matching_anilist_link(self):
+        item = dict(self.item, title='Devil & Devil')
+        mid = '00000000-0000-4000-8000-000000000001'
+        identity = dict(links=[{'url':'https://anilist.co/manga/30652'}])
+        for linked in ('30652', '999', None):
+            attrs = dict(title={'en':'Devil Devil'}, links={'al':linked})
+            with patch.dict(self.manager.settings, {'komf':{'url':'test'}}), patch(
+                    'assembly_settings.providers', return_value={'aniList':{'enabled':True}}), patch.object(
+                    self.manager,'graph',return_value={'manga':{}}), patch.object(self.manager,'request',side_effect=[
+                        {}, dict(total=458,data=[]),dict(total=1,data=[dict(id=mid,attributes=attrs)])]) as req:
+                found = auto.reference_from_titles(self.manager,item,identity,recovery=True)
+                self.assertEqual(found,mid if linked == '30652' else None)
+                self.assertIn('Devil+and+Devil',req.call_args.args[1])
+
     def test_recovery_never_overrides_source_id_or_explicit_edition(self):
         for flag, edition in [(True,''),(False,'Deluxe')]:
             with patch.object(auto.work_identity,'matches_mangadex_title',return_value=False), patch.object(auto,'reference_from_titles') as lookup:
