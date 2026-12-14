@@ -264,6 +264,31 @@ def associate_numberless_bonus(row, entries, chosen, assigned, allow_inference=F
         return False
     last = number(row['chapters'][-1])
     next_chapter = int(last) + 1
+    kind = row.get('extra_kind', 'bonus')
+    if kind == 'ambiguous':
+        return False
+    if kind in ('final', 'epilogue'):
+        # Only a single trailing entry beyond the last listed chapter can be inferred.
+        trailing = [n for n in entries if number(n) > last]
+        if (not allow_inference or len(trailing) != 1 or any(number(n) > last for n in assigned)
+                or last != int(last)):
+            return False
+        n = trailing[0]
+        if len(entries[n]) != 1 or number(n) not in (last + number('0.5'), last + 1):
+            return False
+        entry = entries[n][0]
+        if (entry.get('manga_id') not in sources or entry.get('hint') not in (None, row['volume'])
+                or entry.get('volume_conflict') or entry.get('conflict') or not entry.get('unit')
+                or chosen.get(n) != entry):
+            return False
+        name = entry.get('name','').strip()
+        generic = re.fullmatch(r'(?:chapter|chapitre)\s+(\d+(?:[.,]\d+)?)(?:\s+ch\.\s*(\d+(?:[.,]\d+)?))?', name, re.I)
+        if not ((generic and all(number(v) == number(n) for v in generic.groups() if v))
+                or re.fullmatch(r'final chapter|last chapter|dernier chapitre|chapitre final|[eé]pilogue', name, re.I)):
+            return False
+        row.update(chapters=[*row['chapters'], n], gaps=False, inferred_bonus=n)
+        assigned.add(n)
+        return True
     matches, fallback = [], []
     for n, options in entries.items():
         if n in assigned or not last < number(n) < next_chapter:
@@ -273,7 +298,7 @@ def associate_numberless_bonus(row, entries, chosen, assigned, allow_inference=F
                 continue
             name = entry.get('name', '')
             fallback.append((n, entry))
-            if not re.search(r'\b(?:bonus|omake)\b', name, re.I):
+            if not re.search(r'\b(?:bonus|omake|special episode|special chapter|extra chapter|chapitre spécial|épisode spécial)\b', name, re.I):
                 continue
             mentions = {label(match) for match in
                         re.findall(r'\b(?:tome|vol(?:ume)?)\.?\s*(\d{1,4})\b', name, re.I)}
@@ -565,11 +590,11 @@ def prepare(manager, item, force=False):
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 18 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if not force and cached.get('version') == 19 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=18, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=19, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -661,6 +686,8 @@ def prepare(manager, item, force=False):
             new = by_volume.get(old['volume'])
             if old.get('reference', previous_reference) != previous_reference or (new and new.get('reference', previous_reference) != previous_reference):
                 continue
+            if new and new.get('unnumbered_extra'):
+                continue  # Re-evaluate the extra against current files, not a cached inference.
             if new is None or set(new['chapters']) < set(old['chapters']):
                 restored = dict(volume=old['volume'],chapters=old['chapters'],origin=old['origin'],closed=False,conflicts=old.get('conflicts',[]),gaps=old.get('gaps',False))
                 if new:
@@ -795,7 +822,11 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
     submitted, waiting = 0, []
     checked_live_queue = queue_snapshot is None
     for row in plan.get('volumes', []):
-        if row['volume'] in existing:
+        previous = [job for job in jobs if label(job[1]['volume']) == row['volume']]
+        if row['volume'] in existing and not (
+                len(previous) == 1 and previous[0][2] == 'done' and row.get('inferred_bonus')
+                and row['chapters'][:-1] == previous[0][1]['chapters']
+                and accepts_unconfirmed_edition(settings, plan, row)):
             continue
         if row.get('unit_review'):
             waiting.append(_l('Tome ') + row['volume'] + _l(' : nature des unités à vérifier ; assemblage automatique bloqué.'))
@@ -822,7 +853,13 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
         if row.get('inferred_bonus') and not approved:
             recipe['inferred_bonus'] = row['inferred_bonus']
         try:
-            tome_jobs.enqueue(settings, manager.database, graph, item['id'], row['volume'], approved_recipe=recipe)
+            if previous:
+                job, old, _, result = previous[0]
+                if approved or not tome_jobs.extend_published(settings, manager.database, graph, job, old, result, row):
+                    waiting.append(_l('Tome ') + row['volume'] + _l(' : complément à vérifier.'))
+                    continue
+            else:
+                tome_jobs.enqueue(settings, manager.database, graph, item['id'], row['volume'], approved_recipe=recipe)
             submitted += 1
         except ValueError as error:
             waiting.append(_l('Tome ') + row['volume'] + ' : ' + str(error))

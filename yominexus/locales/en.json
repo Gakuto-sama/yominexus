@@ -67,6 +67,7 @@
   "Tomes d’origine détectés automatiquement. Publication en cours.": "Complete volumes detected automatically. Publishing…",
   "Vérifiez les couvertures des tomes.": "Check the volume covers.",
   "Assemblage en attente.": "Assembly pending.",
+  " : complément à vérifier.": " – review the additional chapter.",
   "Tailles hétérogènes. Vérifiez les fichiers avant tout import groupé.": "File lengths vary. Review the files before importing them together.",
   "Lot mixte détecté. Rouvrez la fiche et vérifiez les tomes proposés.": "Mixed batch detected. Reopen the series and review the proposed volumes.",
   "Fichiers longs détectés avant découpage. Vérifiez les tomes déjà complets dans la fiche.": "Long files detected before chapter grouping. Check for complete volumes on the series page.",

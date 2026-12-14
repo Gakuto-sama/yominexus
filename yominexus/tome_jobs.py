@@ -632,6 +632,70 @@ def restore_missing_tome_links(settings, database, request, job, recipe, result)
         db.execute('UPDATE mm_tome_jobs SET result=?, detail=? WHERE id=?', (json.dumps(result), _l('Tome absent. Liens des chapitres restaurés, réindexation demandée.'), job))
 
 
+def extend_published(settings, database, graph, job, old, result, row):
+    """Append one referenced extra without changing existing page positions or book paths."""
+    targets = {'assembly':settings['assembly'], 'komga':settings['komga']['url'],
+               'komf':settings.get('komf',{}).get('url',''), 'jellyfin':settings['jellyfin']['url']}
+    if (old.get('approval_basis') != 'unconfirmed_edition_policy' or old.get('approved_in_ui')
+            or not same_targets(old.get('targets'), targets) or old['server'] != settings['suwayomi']['url']
+            or not result.get('published_signature') or not result.get('withdrawal_done')
+            or old['sources'] != [row['reference'].get('url')] or old.get('missing_chapters')
+            or row.get('provider_hint_differences') or not row.get('inferred_bonus')
+            or row['chapters'][-1] != row['inferred_bonus'] or row['chapters'][:-1] != old['chapters']
+            or row['units'][:-1] != old['source_units'] or result.get('content_review')):
+        return False
+    root = Path(os.environ.get('MANGA_ASSEMBLY_OUTPUT','/assembled')).resolve()
+    output = root / result['relative']
+    if (output.parent != root / publication_series(old) or not output.resolve().is_relative_to(root)
+            or output.is_symlink() or output.stat().st_nlink != 1
+            or volume_builder.sig(output) != result['published_signature']):
+        return False
+    recipe = dict(old, chapters=row['chapters'], source_units=row['units'],
+                  inferred_bonus=row['inferred_bonus'], plan_fingerprint=row['fingerprint'])
+    files, ids = inputs(recipe, settings, graph, database)
+    if ids[:-1] != result['chapter_ids'] or [volume_builder.sig(p) for p in files[:-1]] != result['inputSignatures']:
+        return False
+    backup = output.with_name('.'+output.name+'.before-extra.bak')
+    if backup.exists() or backup.is_symlink():
+        return False
+    staged = output.with_name('.'+uuid.uuid4().hex+'.staged')
+    built = volume_builder.build_volume(files, staged, recipe['title'], str(recipe['volume']), recipe['chapters'],
+                                        notes=_l('Sources conservées. Référence : ') + ' '.join(recipe['sources']))
+    try:
+        def images(archive):
+            return [(i.filename,i.CRC,i.file_size) for i in archive.infolist() if i.filename != 'ComicInfo.xml']
+        with zipfile.ZipFile(output) as before, zipfile.ZipFile(staged) as after:
+            original = images(before)
+            if not original or original != images(after)[:len(original)] or before.testzip():
+                return False
+        if built['chapters'][:-1] != result['chapters']:
+            return False
+        updated = dict(result, **built, chapter_ids=ids, output_bytes=staged.stat().st_size,
+                       previous_archive=backup.name, published_signature=volume_builder.sig(staged))
+        for field in ('scan_requested','jellyfin_scan','withdrawal_done','published_at'):
+            updated.pop(field,None)
+        swapped = False
+        try:
+            with closing(database()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                saved = db.execute("SELECT recipe,result FROM mm_tome_jobs WHERE id=? AND state='done'",(job,)).fetchone()
+                if (not saved or json.loads(saved[0]) != old or json.loads(saved[1]) != result
+                        or volume_builder.sig(output) != result['published_signature']):
+                    return False
+                os.link(output,backup)
+                os.replace(staged,output)
+                swapped = True
+                db.execute("UPDATE mm_tome_jobs SET recipe=?,result=?,state='indexing',detail='',updated=CURRENT_TIMESTAMP WHERE id=?",
+                           (json.dumps(recipe),json.dumps(updated),job))
+        except Exception:
+            if swapped:
+                os.replace(backup,output)
+            raise
+        return True
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def withdraw_chapter_links(settings,database,request,job,recipe,result,output,name):
     cfg = settings['assembly']
     komga, jellyfin = settings['komga'], settings['jellyfin']

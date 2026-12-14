@@ -92,6 +92,27 @@ class WikipediaContentsTests(unittest.TestCase):
         self.assertEqual(rows[1]['chapters'],['6','7','8','9','10','11'])
         self.assertEqual(rows[0]['chapter_titles'],{})
 
+    def test_trailing_special_and_final_do_not_invent_numbers(self):
+        for title, kind in [('Special Episode','bonus'),('Final Chapter. "End"','final'),
+                            ('Epilogue','epilogue'),('Special Episode of My Life',None)]:
+            html = header(1)+'<tr><td><ul><li>Chapters 1-5</li><li>'+title+'</li></ul></td></tr>'
+            row = wiki.parse(html)[0]
+            self.assertEqual(row.get('extra_kind'),kind)
+            self.assertEqual(row['chapters'][-1],'5')
+
+    def test_final_chapter_requires_unique_same_source_and_enabled_policy(self):
+        main = dict(manga_id=7)
+        end = dict(manga_id=7, name='Chapter 57', unit={'chapter_id':42})
+        chosen = {'56':main, '57':end}
+        for options, enabled, expected in [([end],True,True),([end,end],True,False),
+                                          ([end],False,False),([],True,False)]:
+            row = dict(chapters=['56'], volume='11', unnumbered_extra=1, extra_kind='final')
+            self.assertEqual(auto.associate_numberless_bonus(
+                row, {'57':options}, chosen, {'56'}, enabled), expected)
+            self.assertEqual(row['chapters'], ['56','57'] if expected else ['56'])
+        end['manga_id'] = 8
+        self.assertFalse(auto.associate_numberless_bonus(row, {'57':[end]}, chosen, {'56'}, True))
+
     def test_reversed_or_oversized_ranges_are_rejected(self):
         for interval in ['8–2','1–999']:
             with self.assertRaises(ValueError):
