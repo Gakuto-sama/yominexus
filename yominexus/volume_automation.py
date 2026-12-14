@@ -590,6 +590,12 @@ def continuous_boundaries(row, rows, entries):
                 and (chapters[0] == 1 if v == 1 else previous and number(previous[-1]) == chapters[0]-1))
 
 
+def unavailable_fraction(n, entries, chosen):
+    return bool(number(n) % 1 and n not in chosen and all(
+        e.get('downloaded') is False and not e.get('unit') and not e.get('conflict')
+        for e in entries.get(n, [])))
+
+
 def decimal_layout(row, rows, ref, entries, chosen):
     """Compare integer boundaries, preserving all explicitly mapped files."""
     from volume_workflow import EDITORIAL_CONTENTS
@@ -611,7 +617,7 @@ def decimal_layout(row, rows, ref, entries, chosen):
                                  {n for n in entries if not number(n) % 1}):
         return None
     omitted = [n for n in row['chapters'] if n not in chosen]
-    if any(n in entries or not number(n) % 1 for n in omitted):
+    if any(not unavailable_fraction(n, entries, chosen) for n in omitted):
         return None
     if len({chosen[n]['unit']['manga_id'] for n in row['chapters'] if n in chosen}) != 1:
         return None
@@ -748,7 +754,13 @@ def prepare(manager, item, force=False):
                 warnings.append(f"{_l('Tome ')}{row['volume']}{_l(' : bonus à identifier. Vérifiez le sommaire de cette édition.')}")
         layout = None
         if infer_bonus and row['volume'] not in confirmed and row['origin'] == 'reference':
-            layout = decimal_layout(row, plan['reference_rows'], row.get('reference', plan['reference']), entries, chosen)
+            ref = row.get('reference', plan['reference'])
+            layout = decimal_layout(row, plan['reference_rows'], ref, entries, chosen)
+            if (ref.get('name') == 'Wikipédia' and ref.get('origin') == 'chapter_table'
+                    and not row.get('unnumbered_extra') and not row.get('gaps') and not row.get('conflicts')
+                    and any(r['volume'] == row['volume'] and r['chapters'] == row['chapters']
+                            for r in plan['reference_rows'])):
+                layout = [n for n in row['chapters'] if unavailable_fraction(n, entries, chosen)]
             if layout:
                 row['omitted_fractions'] = layout
                 row['chapters'] = [n for n in row['chapters'] if n not in layout]
@@ -756,6 +768,8 @@ def prepare(manager, item, force=False):
         start, end = number(row['chapters'][0]), int(number(row['chapters'][-1])) + 1
         extras = sorted((n for n in entries if start <= number(n) < end
                          and n not in assigned_numbers), key=number)
+        if layout is not None:
+            extras = [n for n in extras if not unavailable_fraction(n, entries, chosen)]
         if (extras and all(n in chosen and not chosen[n].get('conflict') for n in extras)
                 and (separate_extras(row, row.get('reference', plan['reference']), extras, infer_bonus)
                      or (layout is not None and all(number(n) % 1 for n in extras)))):
@@ -805,7 +819,8 @@ def prepare(manager, item, force=False):
                 and any(r['volume'] == row['volume'] and r['chapters'] == row['chapters']
                         for r in plan['reference_rows'])):
             row['auto_ready'] |= reliable_reference(row, plan['reference_rows'], entries)
-        if (layout is not None and not row['approved'] and not row['unit_review']
+        if (layout is not None and row['reference'].get('name') == 'MangaDex'
+                and not row['approved'] and not row['unit_review']
                 and not row['gaps'] and not row['conflicts'] and not row['missing']
                 and len(row['providers']) == 1 and not row.get('provider_hint_differences')
                 and (layout or row.get('standalone_extras') or any(number(n) % 1 for n in row['chapters'])
@@ -1003,7 +1018,7 @@ def panel(manager, item, csrf, show_volumes=True):
             if row['approved']:
                 body += _l('<p>Sommaire validé pour cette édition · conservé en priorité.</p>')
             if row.get('omitted_fractions'):
-                body += '<p>' + _l('Décimaux absents du catalogue source, non inclus : ') + esc(', '.join(row['omitted_fractions'])) + '</p>'
+                body += '<p>' + _l('Décimaux non téléchargés, non inclus : ') + esc(', '.join(row['omitted_fractions'])) + '</p>'
             if row.get('standalone_extras'):
                 body += '<p>' + _l('Fichiers conservés séparément : ') + esc(', '.join(row['standalone_extras'])) + '</p>'
             if reference.get('omitted_fractions'):

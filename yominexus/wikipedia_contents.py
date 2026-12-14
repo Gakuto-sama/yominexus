@@ -63,9 +63,9 @@ class Tables(HTMLParser):
                 if last<first or last-first>=250:
                     raise ValueError('Intervalle de chapitres Wikipédia invalide.')
                 self.row['explicit'].extend(range(first,last+1))
-            chapter = re.fullmatch(r'["“]?Chapter\s+(\d{1,4}(?:\.\d{1,3})?)["”]?(?:\s*\+\s*(Omake|Bonus))?', text, re.I)
+            chapter = re.fullmatch(r'["“]?Chapter\s+(\d{1,4}(?:[.,]\d{1,3})?)["”]?(?:\s*\+\s*(Omake|Bonus))?', text, re.I)
             if chapter and self.row is not None and not self.ordered:
-                self.row['explicit'].append(Decimal(chapter[1]))
+                self.row['explicit'].append(Decimal(chapter[1].replace(',', '.')))
                 self.row['unnumbered_extra'] += bool(chapter[2])
             if self.row is not None and not self.ordered and not chapter:
                 marker = re.match(

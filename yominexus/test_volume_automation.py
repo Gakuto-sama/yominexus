@@ -130,6 +130,14 @@ class AutomationPrototypeTests(unittest.TestCase):
         saved = auto.validated_contents(self.manager, self.item, self.sources, {})
         self.assertEqual(saved['1']['chapters'], kept)
         self.assertEqual(saved['1']['reference']['omitted_fractions'], ['2.1','2.2'])
+    def test_special_not_downloaded_is_optional_but_broken_files_are_not(self):
+        for n in ('44.5', '44,5'):
+            self.assertEqual(auto.label(n), '44.5')
+            self.assertTrue(auto.unavailable_fraction(n, {}, {}))
+            self.assertTrue(auto.unavailable_fraction(n, {n:[dict(downloaded=False)]}, {}))
+            self.assertFalse(auto.unavailable_fraction(n, {n:[dict(downloaded=True)]}, {}))
+            self.assertFalse(auto.unavailable_fraction(n, {}, {n: {}}))
+        self.assertFalse(auto.unavailable_fraction('44', {}, {}))
     def test_decimal_layout_in_both_directions(self):
         ref = dict(self.reference, name='MangaDex', origin='catalogue')
         self.manager.settings.setdefault('assembly', {})['accept_unconfirmed_edition'] = True
