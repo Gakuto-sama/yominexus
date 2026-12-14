@@ -450,6 +450,8 @@ def external_contents(manager, item):
             return ([], {}, _l('MangaDex désactivé dans Komf ; aucun sommaire externe demandé.'))
     service = {'url': 'https://api.mangadex.org', 'mode': 'none'}
     provider = known_reference(manager, item)
+    if provider and not work_identity.matches_mangadex_title(manager.request, provider, item['title']):
+        return [], {'rejected_id': provider}, _l('Le titre MangaDex ne correspond pas à la série. Vérifiez le lien Komga.')
     origin = 'catalogue' if provider else 'titles'
     if work_identity.split_edition(item['title'])[1]:
         origin = 'edition_hint'
@@ -716,6 +718,8 @@ def prepare(manager, item, force=False):
     # A disabled Wikipedia source is respected even when a cached plan exists.
     previous_reference = cached.get('reference', {})
     reusable = previous_reference and (policy or previous_reference.get('name') != 'Wikipédia') and not selected
+    if previous_reference.get('name') == 'MangaDex' and previous_reference.get('id') != plan['reference'].get('id'):
+        reusable = False
     if reusable and not rows:
         rows = [dict(volume=r['volume'], chapters=r['chapters'], origin=r['origin'], closed=False, conflicts=r.get('conflicts', []), gaps=r.get('gaps', False)) for r in cached.get('volumes', [])]
         plan['reference'] = previous_reference

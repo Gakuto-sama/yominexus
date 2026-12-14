@@ -278,7 +278,8 @@ class AutomationPrototypeTests(unittest.TestCase):
         def graph(service, query, variables):
             self.assertIn('query WorkIdentity', query)
             return {'manga': {}}
-        with patch.object(self.manager, 'request', side_effect=[catalogue, aggregate]) as request, patch.object(self.manager,'graph',side_effect=graph):
+        work = dict(data=dict(id=provider, type='manga', attributes=dict(title={'en':self.item['title']})))
+        with patch.object(self.manager, 'request', side_effect=[catalogue, work, aggregate]) as request, patch.object(self.manager,'graph',side_effect=graph):
             rows, reference, _ = auto.external_contents(self.manager,self.item)
         self.assertEqual(reference['id'],provider)
         self.assertEqual(reference['origin'],'catalogue')
