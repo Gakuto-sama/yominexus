@@ -63,6 +63,14 @@ class TomeAcceptanceTests(unittest.TestCase):
         self.assertTrue(saved['assembly']['accept_unconfirmed_edition'])
         self.assertEqual(saved['assembly']['komga_library'],'library')
 
+    def test_optional_fractions_setting_is_independent(self):
+        import assembly_settings
+        saved = assembly_settings.update({'assembly': {'enabled': True}}, {'optional_fractions':'yes'}, None)
+        self.assertFalse(saved['assembly']['accept_unconfirmed_edition'])
+        with patch.object(assembly_settings, 'providers', side_effect=OSError()):
+            html = assembly_settings.panel(saved, 'csrf', None)
+        self.assertIn('name="optional_fractions" value="yes" checked', html)
+        self.assertFalse(assembly_settings.update(saved, {}, None)['assembly']['optional_fractions'])
     def test_running_tome_is_reported_before_missing_future_chapters(self):
         future={**self.row,'volume':'2','missing':['9'],'chapters':['9'],'units':[]}
         self.plan['volumes'].append(future)

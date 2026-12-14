@@ -627,13 +627,14 @@ def decimal_layout(row, rows, ref, entries, chosen):
 def prepare(manager, item, force=False):
     cached = read(manager, item)
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
+    optional = bool(manager.settings.get('assembly', {}).get('optional_fractions'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 20 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if not force and cached.get('version') == 21 and cached.get('optional_fractions') == optional and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=20, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=21, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -753,7 +754,7 @@ def prepare(manager, item, force=False):
             if row['bonus_unidentified']:
                 warnings.append(f"{_l('Tome ')}{row['volume']}{_l(' : bonus à identifier. Vérifiez le sommaire de cette édition.')}")
         layout = None
-        if infer_bonus and row['volume'] not in confirmed and row['origin'] == 'reference':
+        if optional and row['volume'] not in confirmed and row['origin'] == 'reference':
             ref = row.get('reference', plan['reference'])
             layout = decimal_layout(row, plan['reference_rows'], ref, entries, chosen)
             if (ref.get('name') == 'Wikipédia' and ref.get('origin') == 'chapter_table'
@@ -885,9 +886,13 @@ def approve(manager, item, fingerprint, confirmed):
 def accepts_unconfirmed_edition(settings, plan, row):
     """An explicit policy can waive edition confirmation, never missing files or conflicts."""
     reference = row.get('reference',plan.get('reference',{}))
-    return bool(settings.get('assembly',{}).get('accept_unconfirmed_edition')
-                and ((reference.get('name') == 'Wikipédia' and reference.get('origin') == 'chapter_table')
-                     or (reference.get('name') == 'MangaDex' and row.get('decimal_policy')))
+    policy = settings.get('assembly', {})
+    wiki = reference.get('name') == 'Wikipédia' and reference.get('origin') == 'chapter_table'
+    allowed = (wiki and policy.get('accept_unconfirmed_edition')
+               and (not row.get('omitted_fractions') or policy.get('optional_fractions')))
+    if reference.get('name') == 'MangaDex' and row.get('decimal_policy'):
+        allowed = policy.get('optional_fractions')
+    return bool(allowed
                 and row.get('chapters') and not row.get('conflicts') and not row.get('gaps')
                 and not row.get('unit_review') and not row.get('bonus_unidentified')
                 and not row.get('missing') and len(row.get('units',[])) == len(row['chapters']))
@@ -939,8 +944,10 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
         reference = row.get('reference',plan.get('reference',{}))
         recipe = dict(title=series_target(manager.database, item), reading_series=series_target(manager.database, item), source=' · '.join(row['providers']), manga_id=units[0]['manga_id'], server=manager.server, folder=units[0]['folder'], volume=row['volume'], chapters=row['chapters'], source_units=units, edition=item['edition'] or _l('Français'), sources=[reference.get('url') or _l('Numérotation de tomes des fournisseurs Suwayomi')], provider_id=plan.get('catalog_identity', {}).get('mangadex') or '' if reference.get('name') != 'MangaDex' else reference['id'], approved_in_ui=True, missing_chapters=[], automation_prototype=True, plan_fingerprint=row['fingerprint'], approval_basis='manual' if approved else 'unconfirmed_edition_policy' if policy_accepted else 'verified_reference' if row['origin'] == 'reference' else 'source_numbering', edition_confirmed=bool(approved))
         recipe['approved_in_ui'] = bool(approved)
-        if row.get('omitted_fractions'):
-            recipe['omitted_fractions'] = row['omitted_fractions']
+        omitted = row.get('omitted_fractions') or reference.get('omitted_fractions')
+        if omitted or row.get('decimal_policy') or row.get('standalone_extras'):
+            recipe['optional_fractions'] = True
+            recipe['omitted_fractions'] = omitted or []
         if row.get('inferred_bonus') and not approved:
             recipe['inferred_bonus'] = row['inferred_bonus']
         try:

@@ -41,7 +41,7 @@ def assembly_destination(config):
     # Planning policies do not change the already-approved publication target.
     # Keep every other field, including unknown future destination settings.
     return {key: value for key, value in (config or {}).items()
-            if key not in {'automatic', 'wikipedia', 'accept_unconfirmed_edition'}}
+            if key not in {'automatic', 'wikipedia', 'accept_unconfirmed_edition', 'optional_fractions'}}
 
 
 def same_targets(saved, current):
@@ -527,7 +527,7 @@ def withdraw_due_chapters(settings, database, request):
                 continue
         if not published or recipe.get('missing_chapters'):
             continue
-        remove_now = purge and not recipe.get('inferred_bonus') and time.time() >= published + policy.get('delay_hours', 24)*3600
+        remove_now = purge and not recipe.get('optional_fractions') and not recipe.get('inferred_bonus') and time.time() >= published + policy.get('delay_hours', 24)*3600
         if not remove_now and result.get('withdrawal_done'):
             continue
         if not canonical_publication(recipe) or recipe.get('server') != settings.get('suwayomi', {}).get('url'):

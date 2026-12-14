@@ -5,6 +5,8 @@
   "Je confirme que mon édition est complète sans ces chapitres : ": "I confirm my edition is complete without these chapters: ",
   "Valider ce tome sans les décimaux absents": "Approve this volume without the missing fractional chapters",
   "Décimaux non téléchargés, non inclus : ": "Fractional chapters not downloaded and not included: ",
+  "Autoriser l’assemblage sans les chapitres spéciaux non téléchargés": "Allow assembly without undownloaded special chapters",
+  "Pour toutes les séries, les décimaux absents peuvent être ignorés si le découpage est fiable. Les décimaux téléchargés hors sommaire restent séparés. Les chapitres entiers restent obligatoires.": "For all series, missing fractional chapters may be skipped when volume boundaries are reliable. Downloaded extras outside the chapter list stay separate. Whole-number chapters are still required.",
   "Jaquettes et métadonnées": "Covers and metadata",
   "Synchronisation automatique des jaquettes": "Automatically sync covers",
   "Les images personnalisées sont conservées. Les vérifications se font en arrière-plan.": "Custom covers are preserved. Checks run in the background.",

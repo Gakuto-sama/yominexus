@@ -140,7 +140,7 @@ class AutomationPrototypeTests(unittest.TestCase):
         self.assertFalse(auto.unavailable_fraction('44', {}, {}))
     def test_decimal_layout_in_both_directions(self):
         ref = dict(self.reference, name='MangaDex', origin='catalogue')
-        self.manager.settings.setdefault('assembly', {})['accept_unconfirmed_edition'] = True
+        self.manager.settings.setdefault('assembly', {})['optional_fractions'] = True
         self.chosen['2']['unit'].update(source='Source A', manga_id=7)
         self.chosen['2']['manga_id'] = 7
         self.chosen['1']['manga_id'] = 7

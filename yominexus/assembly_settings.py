@@ -73,7 +73,7 @@ def update(settings, form, request):
     enabled = form.get('automatic_volumes') == 'yes'
     if enabled and not settings.get('assembly', {}).get('enabled'):
         raise ValueError(_l('Configurez et activez d’abord la destination dans Bibliothèques et lecture.'))
-    return {**settings, 'assembly': {**settings.get('assembly', {}), 'automatic': enabled, 'wikipedia':form.get('wikipedia') == 'yes', 'accept_unconfirmed_edition':form.get('accept_unconfirmed_edition') == 'yes'}}
+    return {**settings, 'assembly': {**settings.get('assembly', {}), 'automatic': enabled, 'optional_fractions': form.get('optional_fractions') == 'yes', 'wikipedia':form.get('wikipedia') == 'yes', 'accept_unconfirmed_edition':form.get('accept_unconfirmed_edition') == 'yes'}}
 
 
 def panel(settings, csrf, request):
@@ -86,6 +86,10 @@ def panel(settings, csrf, request):
     body += '<form method="post" action="/admin/settings">' + hidden + '<input type="hidden" name="action" value="assembly_automation"><label><input type="checkbox" name="automatic_volumes" value="yes"' + checked + _l('> Activer l’assemblage automatique des tomes</label><label><input type="checkbox" name="wikipedia" value="yes"') + wiki_checked + _l('> Utiliser Wikipédia pour les sommaires des tomes</label><p>Lecture des listes de chapitres, mise en cache locale et conservation des sommaires identifiés. YomiNexus interroge Wikipédia directement ; aucun agent ni service supplémentaire à installer.</p><button>Enregistrer l’automatisation</button></form>')
     acceptance = ' checked' if settings.get('assembly',{}).get('accept_unconfirmed_edition') else ''
     option = '<label><input type="checkbox" name="accept_unconfirmed_edition" value="yes"' + acceptance + _l('> Accepter automatiquement les sommaires Wikipédia même si l’édition n’est pas confirmée</label><p>Autorise l’assemblage sans confirmation manuelle de l’édition pour une liste Wikipédia structurée, sans conflit détecté et dont toutes les archives sont présentes. L’édition reste indiquée comme non confirmée. Les propositions MangaDex partielles et les tomes incomplets restent bloqués.</p>')
+    optional = ' checked' if settings.get('assembly', {}).get('optional_fractions') else ''
+    option += '<label><input type="checkbox" name="optional_fractions" value="yes"' + optional + '>'
+    option += _l('Autoriser l’assemblage sans les chapitres spéciaux non téléchargés') + '</label>'
+    option += '<p>' + _l('Pour toutes les séries, les décimaux absents peuvent être ignorés si le découpage est fiable. Les décimaux téléchargés hors sommaire restent séparés. Les chapitres entiers restent obligatoires.') + '</p>'
     body = body.replace(_l('<button>Enregistrer l’automatisation</button>'), option + _l('<button>Enregistrer l’automatisation</button>'))
     summaries=settings.get('tome_summaries',{})
     retirement = settings.get('chapter_retirement', {})
