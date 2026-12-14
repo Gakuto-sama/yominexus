@@ -775,11 +775,38 @@ def prepare(manager, item, force=False):
     return save(manager, item, plan)
 
 
+def edition_option(plan, row):
+    missing = row.get('missing', [])
+    extras = row.get('unassigned_extras', [])
+    if (not missing or row.get('approved') or row.get('conflicts') or row.get('unit_review')
+            or row.get('provider_hint_differences') or row.get('unnumbered_extra')
+            or row.get('reference', {}).get('name') != 'MangaDex'
+            or set(missing).intersection(plan.get('downloaded_numbers', []))
+            or any(number(n) == int(number(n)) for n in missing + extras)):
+        return None
+    kept = [n for n in row['chapters'] if n not in missing]
+    integers = [number(n) for n in kept if number(n) == int(number(n))]
+    if (not integers or any(b != a + 1 for a, b in zip(integers, integers[1:]))
+            or kept != [u['number'] for u in row['units']]):
+        return None
+    signature = [row['fingerprint'], missing, extras, kept]
+    return 'edition-' + hashlib.sha256(json.dumps(signature).encode()).hexdigest(), kept
+
 def approve(manager, item, fingerprint, confirmed):
     if confirmed != 'yes':
         raise ValueError(_l('Confirmez le sommaire complet, l’édition et la numérotation.'))
     plan = prepare(manager, item, force=True)
     row = next((r for r in plan['volumes'] if r['fingerprint'] == fingerprint), None)
+    if fingerprint.startswith('edition-'):
+        for candidate in plan['volumes']:
+            option = edition_option(plan, candidate)
+            if option and option[0] == fingerprint:
+                row = candidate
+                reference = dict(row['reference'], omitted_fractions=list(row['missing']))
+                row.update(reference=reference, chapters=option[1], missing=[])
+                fingerprint = contents_fingerprint(manager, item, plan['sources'], row, reference)
+                row['fingerprint'] = fingerprint
+                break
     if row is None:
         raise ValueError(_l('La proposition a changé. Vérifiez le nouveau sommaire.'))
     if row.get('unit_review'):
@@ -926,6 +953,8 @@ def panel(manager, item, csrf, show_volumes=True):
             body += _l('<p>Sommaire ') + (_l('trouvé sur ') + esc(_l('Wikipédia') if reference.get('name') == 'Wikipédia' else reference.get('name', _l('la source'))) if row['origin'] == 'reference' else _l('fourni par la source')) + ' : ' + esc(', '.join(row['chapters'])) + '</p>'
             if row['approved']:
                 body += _l('<p>Sommaire validé pour cette édition · conservé en priorité.</p>')
+            if reference.get('omitted_fractions'):
+                body += '<p>' + _l('Exclus de cette édition après validation : ') + esc(', '.join(reference['omitted_fractions'])) + '</p>'
             if row.get('provider_hint_differences'):
                 body += _l('<details><summary>Découpage de référence prioritaire sur les indications du fournisseur</summary><p>Numéros de tome fournisseur écartés pour les chapitres ') + esc(chapter_ranges(row['provider_hint_differences'])) + _l('. Les numéros de chapitre et les fichiers restent inchangés.</p></details>')
             if policy_accepted and not row['approved']:
@@ -952,6 +981,15 @@ def panel(manager, item, csrf, show_volumes=True):
                     for alternative in row['content_alternatives']:
                         body += '<p>' + esc(alternative['source']) + _l(' : chapitres ') + esc(chapter_ranges(alternative['chapters'])) + _l('. Vérifiez le découpage de cette édition avant de choisir une référence.</p>')
                 body += _l('<p>À corriger : ') + esc(', '.join(row['conflicts'])) + '</p>'
+            elif (option := edition_option(plan, row)):
+                token, kept = option
+                fields = '<input type="hidden" name="fingerprint" value="' + token + '">'
+                fields += '<p>' + _l('Sommaire proposé pour mon édition : ') + esc(', '.join(kept)) + '</p>'
+                if row.get('unassigned_extras'):
+                    fields += '<p>' + _l('Fichiers conservés séparément : ') + esc(', '.join(row['unassigned_extras'])) + '</p>'
+                fields += '<label class="mm-check"><input type="checkbox" name="confirmed" value="yes" required>'
+                fields += _l('Je confirme que mon édition est complète sans ces chapitres : ') + esc(', '.join(row['missing'])) + '</label>'
+                body += control('autoValidate', _l('Valider ce tome sans les décimaux absents'), fields)
             elif not row.get('unit_review') and not row['approved'] and not row['auto_ready'] and not policy_accepted:
                 fields = f'''<input type="hidden" name="fingerprint" value="{esc(row['fingerprint'])}{_l('"><label class="mm-check"><input type="checkbox" name="confirmed" value="yes" required>Je confirme le sommaire complet de ce tome, la même édition et la même numérotation pour les sources utilisées.</label>')}'''
                 body += control('autoValidate', _l('Valider ce sommaire'), fields)

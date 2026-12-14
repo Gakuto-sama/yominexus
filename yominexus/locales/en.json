@@ -1,4 +1,9 @@
 {
+  "Exclus de cette édition après validation : ": "Excluded from this edition after review: ",
+  "Sommaire proposé pour mon édition : ": "Proposed chapters for my edition: ",
+  "Fichiers conservés séparément : ": "Files kept separately: ",
+  "Je confirme que mon édition est complète sans ces chapitres : ": "I confirm my edition is complete without these chapters: ",
+  "Valider ce tome sans les décimaux absents": "Approve this volume without the missing fractional chapters",
   "Jaquettes et métadonnées": "Covers and metadata",
   "Synchronisation automatique des jaquettes": "Automatically sync covers",
   "Les images personnalisées sont conservées. Les vérifications se font en arrière-plan.": "Custom covers are preserved. Checks run in the background.",

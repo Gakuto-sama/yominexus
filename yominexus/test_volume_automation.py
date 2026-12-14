@@ -109,6 +109,27 @@ class AutomationPrototypeTests(unittest.TestCase):
         with patch.object(auto, 'inventory', return_value=(self.sources, self.entries, self.chosen, [])), patch.object(auto, 'external_contents', return_value=(rows, self.reference, '')):
             return auto.prepare(self.manager, self.item, force=True)
 
+    def test_manual_fraction_exception_is_scoped_and_rechecked(self):
+        self.reference['name'] = 'MangaDex'
+        plan = self.prepare()
+        row = plan['volumes'][0]
+        row.update(chapters=['1','2','2.1','2.2'], missing=['2.1','2.2'], unassigned_extras=['1.5'])
+        token, kept = auto.edition_option(plan, row)
+        self.assertEqual(kept, ['1','2'])
+        for change in (dict(missing=['2']), dict(conflicts=['x']), dict(unit_review=['x']), dict(unassigned_extras=['3'])):
+            self.assertIsNone(auto.edition_option(plan, dict(row, **change)))
+        self.assertIsNone(auto.edition_option(dict(plan, downloaded_numbers=['2.1']), row))
+        with patch.object(auto, 'prepare', return_value=plan):
+            with self.assertRaises(ValueError):
+                auto.approve(self.manager, self.item, token, None)
+            row['unassigned_extras'] = []
+            with self.assertRaises(ValueError):
+                auto.approve(self.manager, self.item, token, 'yes')
+            row['unassigned_extras'] = ['1.5']
+            auto.approve(self.manager, self.item, token, 'yes')
+        saved = auto.validated_contents(self.manager, self.item, self.sources, {})
+        self.assertEqual(saved['1']['chapters'], kept)
+        self.assertEqual(saved['1']['reference']['omitted_fractions'], ['2.1','2.2'])
     def test_external_reference_requires_manual_validation_then_keeps_both_sources(self):
         plan = self.prepare()
         row = plan['volumes'][0]
