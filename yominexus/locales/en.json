@@ -1,4 +1,13 @@
 {
+  "Exempter les administrateurs YomiNexus et Jellyfin du quota quotidien": "Exempt YomiNexus and Jellyfin administrators from the daily quota",
+  "Les autres règles restent applicables. Le compteur est remis à zéro à minuit UTC.": "Other rules still apply. The counter resets at midnight UTC.",
+  "Validations automatiques du jour": "Automatic approvals today",
+  "Illimité": "Unlimited",
+  "Quota atteint": "Quota reached",
+  "Administrateur Jellyfin": "Jellyfin administrator",
+  "Utilisateur Jellyfin": "Jellyfin user",
+  "Compte interne": "Internal account",
+  "Envois suspendus": "Submissions paused",
   "Exclus de cette édition après validation :": "Excluded from this edition after review:",
   "Sommaire proposé pour mon édition :": "Proposed chapters for my edition:",
   "Fichiers conservés séparément :": "Files kept separately:",

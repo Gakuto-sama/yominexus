@@ -24,7 +24,7 @@ import series_ui
 import assembly_settings
 from requests_manager import Manager as RequestsManager
 from requests_manager import ModuleAccessDenied, module_allowed, source_allowed
-from requests_manager import NoChaptersAvailable
+from requests_manager import NoChaptersAvailable, REQUEST_ADMIN
 from requests_manager import LOCK as REQUESTS_LOCK
 from requests_manager import chapter_availability, chapter_coverage, related_series_requests, registered_chapters
 from direct_reader import Reader as DirectReader
@@ -1441,10 +1441,6 @@ def requests_manager(settings):
             settings.get("suwayomi", {}), identifier(series), manga, structured=True)[1])
 
 
-REQUEST_ADMIN = {"Id": "manga-manager-admin", "Name": "Administration YomiNexus",
-                 "Policy": {"IsAdministrator": True}}
-
-
 def operation_summary(settings):
     manager = requests_manager(settings)
     with manager.db() as db:
@@ -2207,6 +2203,7 @@ class App(BaseHTTPRequestHandler):
                 if action == "policy":
                     manager = requests_manager(load())
                     manager.save_policy({"policy": {"version": int(form["version"]),
+                        "adminQuotaExempt": "adminQuotaExempt" in form,
                         "automatic": "automatic" in form, "paused": "paused" in form,
                         "allUsers": form.get("userMode") == "all", "allSources": form.get('sourceMode') == 'all' if 'sourceMode' in form else "allSources" in form,
                         "users": fields.get("users", []), "sources": fields.get("sources", []),

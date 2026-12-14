@@ -71,6 +71,41 @@ class WorkflowTests(unittest.TestCase):
             self.manager.publish_downloads()
             self.assertEqual([call.args[1] for call in request.call_args_list], ['Library/Refresh'])
 
+    def test_admin_quota_only_bypasses_daily_limit(self):
+        from requests_manager import REQUEST_ADMIN
+        group = self.create(chapters=[1])['requestId']
+        admin = dict(Id="jf-admin", Policy={"IsAdministrator": True})
+        with self.manager.db() as db:
+            for account in [self.user, admin, REQUEST_ADMIN]:
+                self.manager.event(db, group, account['Id'], 'automatic')
+            self.manager.event(db, group, self.user['Id'], 'approve')
+            db.execute("INSERT INTO mm_events(request_id,actor,action,detail,created) VALUES(?, 'old', 'automatic', '', date('now','-1 day'))", (group,))
+        self.assertEqual(self.manager.daily_usage(), {self.user['Id']: 1, admin['Id']: 1, REQUEST_ADMIN['Id']: 1})
+        policy = dict(DEFAULT_POLICY, automatic=True, allUsers=True, allSources=True, dailyQuota=1)
+        item = dict(kind='manga', language='fr', source_id='source')
+        for account in (admin, REQUEST_ADMIN):
+            self.assertIn('Quota', self.manager.eligibility(item, account, policy, 1))
+            enabled = dict(policy, adminQuotaExempt=True)
+            self.assertEqual(self.manager.eligibility(item, account, enabled, 1), '')
+            for change in (dict(paused=True), dict(automatic=False), dict(allUsers=False),
+                           dict(allSources=False), dict(languages=[]), dict(kinds=[])):
+                self.assertTrue(self.manager.eligibility(item, account, dict(enabled, **change), 1))
+        self.assertIn('Quota', self.manager.eligibility(item, self.user, enabled, 1))
+        self.assertIn('Quota', self.manager.eligibility(item, dict(self.user, Policy={'IsAdministrator': 'true'}), enabled, 1))
+
+    def test_admin_quota_setting_round_trip(self):
+        import admin_ui
+        policy = self.manager.policy()
+        self.assertFalse(policy['adminQuotaExempt'])
+        with self.assertRaises(ValueError):
+            self.manager.save_policy({'policy': dict(policy, adminQuotaExempt='true')})
+        for flag in (True, False):
+            self.manager.save_policy({'policy': dict(policy, adminQuotaExempt=flag)})
+            policy = self.manager.policy()
+            self.assertIs(policy['adminQuotaExempt'], flag)
+            html = admin_ui.policy_form(policy, [], [], 'csrf')
+            self.assertEqual('name="adminQuotaExempt" checked' in html, flag)
+
     def test_webtoon_is_exempt_from_manga_quota(self):
         group = self.create(chapters=[1])['requestId']
         with self.manager.db() as db:

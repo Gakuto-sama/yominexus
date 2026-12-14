@@ -53,7 +53,16 @@ def source_allowed(settings, account, source_id):
             or str(source_id) in access.get("sources", []))
 
 
-DEFAULT_POLICY = {"automatic": False, "paused": False, "allUsers": False, "allSources": False, "users": [],
+REQUEST_ADMIN = {"Id": "manga-manager-admin", "Name": "Administration YomiNexus",
+                 "Policy": {"IsAdministrator": True}}
+
+
+def quota_exempt(account, policy):
+    return (policy.get("adminQuotaExempt") is True
+            and account.get("Policy", {}).get("IsAdministrator") is True)
+
+
+DEFAULT_POLICY = {"adminQuotaExempt": False, "automatic": False, "paused": False, "allUsers": False, "allSources": False, "users": [],
                   "kinds": ["manga", "webtoon"], "sources": [], "languages": ["fr", "fr-fr"],
                   "maxChapters": 50, "dailyQuota": 5, "version": 1}
 
@@ -520,7 +529,7 @@ class Manager:
         if not isinstance(policy, dict):
             raise ValueError(_l('Règles invalides.'))
         clean = {}
-        for key in ("allUsers", "allSources"):
+        for key in ("allUsers", "allSources", "adminQuotaExempt"):
             value = policy.get(key, False)
             if type(value) is not bool:
                 raise ValueError(_l('Choisissez les comptes et sources autorisés.'))
@@ -665,6 +674,15 @@ class Manager:
                 "preferences": self.preferences(account),
                 "administrator": account.get("Policy", {}).get("IsAdministrator") is True}
 
+    def daily_usage(self, actor=None):
+        sql = """SELECT e.actor,COUNT(*) FROM mm_events e JOIN mm_requests r ON r.id=e.request_id
+                 WHERE e.action='automatic' AND r.kind<>'webtoon'
+                 AND e.created >= date('now') AND e.created < date('now','+1 day')"""
+        if actor is not None:
+            sql += " AND e.actor=?"
+        with self.db() as db:
+            return dict(db.execute(sql + " GROUP BY e.actor", () if actor is None else (actor,)))
+
     def eligibility(self, item, account, policy, count):
         if not policy["automatic"]:
             return _l('Validation manuelle activée.')
@@ -685,10 +703,9 @@ class Manager:
         if item['kind'] == 'webtoon':
             return ""
         # maxChapters is a batch size, not a reason to reject an entire selection.
-        with self.db() as db:
-            daily = db.execute("""SELECT COUNT(*) FROM mm_events e JOIN mm_requests r ON r.id=e.request_id
-                WHERE e.actor=? AND e.action='automatic' AND r.kind<>'webtoon'
-                AND date(e.created)=date('now')""", (account["Id"],)).fetchone()[0]
+        if quota_exempt(account, policy):
+            return ""
+        daily = self.daily_usage(account["Id"]).get(account["Id"], 0)
         if daily >= policy["dailyQuota"]:
             return _l('Quota quotidien de validations automatiques atteint.')
         return ""

@@ -5,7 +5,7 @@ from html import escape
 import admin_auth
 import artwork
 import i18n
-from requests_manager import module_allowed
+from requests_manager import module_allowed, quota_exempt, REQUEST_ADMIN
 
 VERSION = "0.2.0"
 ROUTES = {"/admin": ("Vue d’ensemble", "Connexions, bibliothèques et activité de votre module."),
@@ -219,19 +219,26 @@ def page(path, params, settings, csrf, helpers, notice="", error=False):
         body = module_access_form(settings.get('module_access', {}), people, sources, csrf)
         body += policy_form(policy, sources, people, csrf)
         body += _l('<article class="mm-panel"><h2>Utilisateurs Jellyfin</h2><p>État des demandes pour chaque compte. Les comptes et les rôles se gèrent dans Jellyfin.</p><div class="mm-user-list">')
-        for person in people:
+        usage = manager.daily_usage()
+        for person in [REQUEST_ADMIN, *people]:
             disabled = person.get('Policy', {}).get('IsDisabled', False)
             has_access = module_allowed(settings, person)
             allowed = policy['automatic'] and not policy['paused'] and (policy.get('allUsers') or person['Id'] in policy['users'])
             if not has_access:
                 state, tone = (_l('Compte désactivé') if disabled else _l('Accès au module désactivé'), 'disabled')
+            elif allowed and not quota_exempt(person, policy) and usage.get(person['Id'], 0) >= policy['dailyQuota']:
+                state, tone = _l('Quota atteint'), 'manual'
             elif allowed:
                 state, tone = (_l('Automatique'), 'automatic')
             else:
-                state, tone = ('Envois suspendus' if policy['paused'] else 'Validation manuelle'), 'manual'
-            role = 'Administrateur Jellyfin' if person.get('Policy', {}).get('IsAdministrator') else 'Utilisateur Jellyfin'
+                state, tone = (_l('Envois suspendus') if policy['paused'] else _l('Validation manuelle')), 'manual'
+            role = _l('Administrateur Jellyfin') if person.get('Policy', {}).get('IsAdministrator') else _l('Utilisateur Jellyfin')
             name = person.get('Name', _l('Compte sans nom'))
-            body += f'<section class="mm-user-row"><span class="mm-user-avatar" aria-hidden="true">{esc(name[:1].upper())}</span><div><h3>{esc(name)}</h3><small>{role}</small></div><span class="mm-user-state mm-state-{tone}">{state}</span></section>'
+            if person is REQUEST_ADMIN:
+                role, name = _l('Compte interne'), _l('Administration YomiNexus')
+            limit = '∞ ' + _l('Illimité') if quota_exempt(person, policy) else str(policy['dailyQuota'])
+            quota = _l('Validations automatiques du jour') + f" · {usage.get(person['Id'], 0)} / {limit}"
+            body += f'<section class="mm-user-row"><span class="mm-user-avatar" aria-hidden="true">{esc(name[:1].upper())}</span><div><h3>{esc(name)}</h3><small>{role}</small><br><small>{esc(quota)}</small></div><span class="mm-user-state mm-state-{tone}">{state}</span></section>'
         if not people:
             body += _l('<p>Connectez Jellyfin pour afficher ses utilisateurs.</p>')
         body += _l('</div><p>Les sources, langues et quotas peuvent encore soumettre une demande à validation manuelle.</p></article>')
@@ -390,6 +397,8 @@ def policy_form(policy, sources, people, csrf):
     body += choices('languages', _l('Langues autorisées'), [('fr', _l('Français · fr')), ('fr-fr', _l('Français · fr-fr')), ('en', _l('English · en')), ('en-us', _l('English · en-us')), ('en-gb', _l('English · en-gb'))], policy['languages'])
     body += field('maxChapters', _l('Chapitres par lot · 1 à 50'), policy['maxChapters'], 'number')
     body += field('dailyQuota', _l('Demandes automatiques hors Webtoons par utilisateur et par jour · 1 à 100'), policy['dailyQuota'], 'number')
+    body += check('adminQuotaExempt', _l('Exempter les administrateurs YomiNexus et Jellyfin du quota quotidien'), policy.get('adminQuotaExempt', False))
+    body += '<small>' + _l('Les autres règles restent applicables. Le compteur est remis à zéro à minuit UTC.') + '</small>'
     body += check('paused', _l('Suspendre les nouveaux envois'), policy['paused'])
     body += _l('<p>Les gros téléchargements progressent par lots. Le lot suivant part après vérification de la fin du précédent.</p></details>')
     body += _l('<div class="mm-policy-recap"><strong>Résumé des règles</strong><p><span class="mm-policy-on">Automatique</span><span class="mm-policy-off">Validation manuelle</span> · <span class="mm-recap-users-all">Tous les utilisateurs</span><span class="mm-recap-users-selected">Utilisateurs sélectionnés</span> · <span class="mm-recap-sources-all">Toutes les sources autorisées</span><span class="mm-recap-sources-selected">Sources sélectionnées</span><span class="mm-recap-paused"> · Envois suspendus</span></p></div><button>Enregistrer les règles</button><p class="mm-auth-note">Ces règles concernent les nouvelles demandes. Les demandes existantes ne sont pas relancées.</p>')
