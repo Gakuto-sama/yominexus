@@ -66,6 +66,21 @@ def title_key(title):
     return ''.join(ch for ch in value if ch.isalnum())
 
 
+def colored(title):
+    return bool(re.search(r'\b(?:(?:official|full)\s+colou?r(?:ed)?|colou?red)\b|\bcoloris[ée]e?\b',
+                          title, re.I))
+
+
+def compatible_variant(attrs, title):
+    primary = list(attrs.get('title', {}).values())
+    if any(colored(t) for t in primary) != colored(title):
+        return False
+    for marker in (r'\bdoujinshi\b', r'\bpromo\b', r'\bantholog(?:y|ie)\b'):
+        if any(re.search(marker, t, re.I) for t in primary) and not re.search(marker, title, re.I):
+            return False
+    return True
+
+
 def matches_mangadex_title(request, provider_id, title):
     """An ID is required independently. Never pick a search result by title alone."""
     identifier = str(uuid.UUID(provider_id))
@@ -74,6 +89,8 @@ def matches_mangadex_title(request, provider_id, title):
     if data['id'] != identifier or data.get('type') != 'manga':
         return False
     attrs = data['attributes']
+    if not compatible_variant(attrs, title):
+        return False
     expected = {title_key(title), title_key(split_edition(title)[0])} - {''}
     def romanized(value):
         return title_key(re.sub(r'(?<=\s)wo(?=\s)', 'o', value, flags=re.I))

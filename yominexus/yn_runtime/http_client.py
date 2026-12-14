@@ -23,6 +23,8 @@ def request(service, path, payload=None, image=False, jellyfin_token=None, archi
     if urlsplit(target)[:2] != urlsplit(base)[:2]:
         raise ValueError(_l('Le serveur a renvoyé une page sur une origine différente.'))
     headers = {"Accept": "image/*" if image else "application/zip, application/octet-stream" if archive_limit or consume else "application/json"}
+    if urlsplit(target).netloc == "graphql.anilist.co":
+        headers["User-Agent"] = "YomiNexus/0.2.0 (+https://github.com/Gakuto-sama/yominexus)"
     if jellyfin_token:
         headers["Authorization"] = f'MediaBrowser Token="{jellyfin_token}"'
     elif service.get("mode") == "basic":

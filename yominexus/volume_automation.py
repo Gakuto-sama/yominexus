@@ -304,6 +304,8 @@ def catalog_identity(manager, item):
         return {'series_id':None,'series_ids':[i['series_id'] for i in identities], 'title':title,
                 'links':list(links.values()),'mangadex':next(iter(refs)), 'shared_work_identity':True}
     result = {**(identities[0] if identities else {}), 'mangadex': next(iter(refs), None)}
+    if source_refs:
+        result['source_mangadex'] = True
     result.pop('mangadex_ids',None)
     return result
 
@@ -312,9 +314,11 @@ def known_reference(manager, item):
     return catalog_identity(manager, item).get('mangadex')
 
 
-def reference_from_titles(manager, item):
+def reference_from_titles(manager, item, identity=None, *, recovery=False):
     wanted = {title_key(series_target(manager.database, item)), title_key(item['title'])}
-    identity = catalog_identity(manager, item)
+    if identity is None:
+        identity = catalog_identity(manager, item)
+    anilist_ids = set()
     for alt in identity.get('alternate_titles', []):
         if isinstance(alt, dict) and alt.get('title'):
             wanted.add(title_key(alt['title']))
@@ -323,17 +327,21 @@ def reference_from_titles(manager, item):
         import assembly_settings
         active = assembly_settings.providers(manager.settings, manager.request)
         if active.get('aniList', {}).get('enabled'):
-            ids = set()
+            ids = anilist_ids
             for link in identity.get('links', []):
                 url = urlsplit(link.get('url', ''))
                 match = re.fullmatch(r'/manga/(\d+)(?:/[^/]*)?/?', url.path)
                 if url.hostname == 'anilist.co' and match:
                     ids.add(int(match[1]))
             if len(ids) == 1:
-                result = manager.request({'url':'https://graphql.anilist.co','mode':'none'}, '',
-                    {'query':'query($id:Int!){Media(id:$id,type:MANGA){title{romaji english native} synonyms}}', 'variables':{'id':next(iter(ids))}})
-                media = (result.get('data') or {}).get('Media') or {}
-                wanted.update(title_key(t) for t in [*(media.get('title') or {}).values(), *media.get('synonyms', [])] if t)
+                try:
+                    result = manager.request({'url':'https://graphql.anilist.co','mode':'none'}, '',
+                        {'query':'query($id:Int!){Media(id:$id,type:MANGA){title{romaji english native} synonyms}}', 'variables':{'id':next(iter(ids))}})
+                    media = (result.get('data') or {}).get('Media') or {}
+                    wanted.update(title_key(t) for t in [*(media.get('title') or {}).values(), *media.get('synonyms', [])] if t)
+                except (OSError, ValueError, TypeError, AttributeError, KeyError):
+                    # AniList aliases are optional. Keep the source titles.
+                    pass
     try:
         metadata = manager.graph(manager.service, 'query AssemblyIdentity($id:Int!){manga(id:$id){title description}}', {'id':item['manga_id']})['manga']
         wanted.add(title_key(metadata.get('title') or item['title']))
@@ -344,17 +352,26 @@ def reference_from_titles(manager, item):
     service = {'url': 'https://api.mangadex.org', 'mode': 'none'}
     query, _ = work_identity.split_edition(item['title'])
     wanted.add(title_key(query))
-    data = manager.request(service, 'manga?' + urlencode({'title': query, 'limit': 20}))
+    data = manager.request(service, 'manga?' + urlencode({'title': query, 'limit': 100 if recovery else 20}))
+    if recovery and (data.get('total') != len(data.get('data', [])) or len(anilist_ids) > 1):
+        return None
     matches = []
     for manga in data.get('data', []):
         attrs = manga.get('attributes', {})
-        primary_titles = attrs.get('title', {}).values()
-        # A promotional entry can reuse the parent series' exact alternate title.
-        if any(re.search(r'\(promo\)\s*$', t, re.I) for t in primary_titles) and not any(
-            title_key(t) in wanted for t in primary_titles
-        ):
+        if not work_identity.compatible_variant(attrs, item['title']):
             continue
+        primary_titles = attrs.get('title', {}).values()
         titles = [*primary_titles, *(v for alt in attrs.get('altTitles', []) for v in alt.values())]
+        if recovery:
+            # Synonyms alone cannot overturn a link supplied by the catalogue.
+            if not any(work_identity.title_key(t) == work_identity.title_key(item['title']) for t in titles):
+                continue
+            linked = (attrs.get('links') or {}).get('al')
+            if linked and anilist_ids and str(linked) not in {str(n) for n in anilist_ids}:
+                return None
+            if any(tag.get('attributes', {}).get('name', {}).get('en') == 'Doujinshi'
+                   for tag in attrs.get('tags', [])):
+                continue
         if any(title_key(t) in wanted for t in titles):
             matches.append(manga)
     if len(matches) != 1:
@@ -377,12 +394,22 @@ def external_contents(manager, item, identity=None):
     provider = identity.get('mangadex')
     if not provider and identity.get('komga_unavailable'):
         return [], {}, _l('Komga indisponible. Recherche MangaDex par titre différée.')
-    if provider and not work_identity.matches_mangadex_title(manager.request, provider, item['title']):
-        return [], {'rejected_id': provider}, _l('Le titre MangaDex ne correspond pas à la série. Vérifiez le lien Komga.')
     origin = 'catalogue' if provider else 'titles'
+    rejected = None
+    if provider and not work_identity.matches_mangadex_title(manager.request, provider, item['title']):
+        rejected = provider
+        provider = None
+        if (identity.get('series_id') and not identity.get('source_mangadex')
+                and not identity.get('komga_unavailable') and not item.get('edition')
+                and not work_identity.split_edition(item['title'])[1]):
+            provider = reference_from_titles(manager, item, identity, recovery=True)
+        if (not provider or provider == rejected
+                or not work_identity.matches_mangadex_title(manager.request, provider, item['title'])):
+            return [], {'rejected_id': rejected}, _l('Le titre MangaDex ne correspond pas à la série. Vérifiez le lien Komga.')
+        origin = 'titles'
     if work_identity.split_edition(item['title'])[1]:
         origin = 'edition_hint'
-    provider = provider or reference_from_titles(manager, item)
+    provider = provider or reference_from_titles(manager, item, identity)
     if not provider:
         return ([], {}, _l('Référence externe absente ou ambiguë : validation manuelle nécessaire.'))
     aggregate = manager.request(service, f'manga/{provider}/aggregate')
@@ -403,7 +430,10 @@ def external_contents(manager, item, identity=None):
     for row in rows:
         row['conflicts'] = [n for n in row['chapters'] if len(memberships[n]) > 1]
     correct_catalogue_membership(provider, rows)
-    return rows, {'id': provider, 'name': 'MangaDex', 'url': 'https://mangadex.org/title/' + provider, 'origin': origin}, ''
+    reference = {'id': provider, 'name': 'MangaDex', 'url': 'https://mangadex.org/title/' + provider, 'origin': origin}
+    if rejected:
+        reference['rejected_id'] = rejected
+    return rows, reference, ''
 
 
 def correct_catalogue_membership(provider, rows):
@@ -634,6 +664,8 @@ def prepare(manager, item, force=False):
             rows, plan['reference'], plan['detail'] = external, reference, detail
     if work_identity.split_edition(item['title'])[1] and plan['reference'].get('name') == 'Wikipédia':
         plan['reference'] = dict(plan['reference'], origin='edition_hint')
+    if plan['reference'].get('rejected_id') and plan['reference'].get('id'):
+        warnings.append(_l('Lien Komga incompatible. Autre sommaire MangaDex utilisé sans modifier Komga.'))
     mark_final_volume(manager, plan['reference'], rows, chosen)
     plan['reference_rows'] = [dict(row) for row in rows if row.get('origin') == 'reference']
     # Keep previously identified contents if a refresh becomes sparse or unavailable.
