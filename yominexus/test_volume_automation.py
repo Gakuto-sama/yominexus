@@ -197,7 +197,9 @@ class AutomationPrototypeTests(unittest.TestCase):
             with zipfile.ZipFile(path, 'w') as archive:
                 archive.writestr('001.png', b'\x89PNG\r\n\x1a\n' + bytes([n]) * 32)
             os.utime(path, (time.time()-1000, time.time()-1000))
-        plan = self.prepare()
+        # Planning and execution must see the same physical archives.
+        with patch.dict(os.environ, {'MANGA_ASSEMBLY_SOURCES':str(root)}):
+            plan = self.prepare()
         with patch.object(auto, 'prepare', return_value=plan):
             auto.approve(self.manager, self.item, plan['volumes'][0]['fingerprint'], 'yes')
         settings = {**self.fixture.settings, 'assembly': {'enabled':True}, 'komga': {'url':'http://komga.test'}, 'jellyfin': {'url':'http://jellyfin.test'}}
