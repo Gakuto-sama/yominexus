@@ -83,6 +83,21 @@ class CoverSyncTests(unittest.TestCase):
             self.assertIsNone(artwork.provider(self.api,self.settings,{'id':'other','name':'Series'},1))
         self.api.request.assert_not_called()
 
+    def test_wrong_komga_link_never_downloads_cover(self):
+        with patch.object(artwork,'indexed_mangadex_id',return_value='wrong'), patch.object(
+                artwork.work_identity,'matches_mangadex_title',return_value=False):
+            self.assertIsNone(artwork.provider(self.api,self.settings,dict(id='b',name='BLAME!'),2))
+        self.api.request.assert_not_called()
+
+    def test_generated_komga_thumbnail_receives_verified_cover(self):
+        self.data.update(volume='2', result=dict(komga_series='s',komga_book='b'))
+        thumbs = [dict(type='GENERATED',selected=True)]
+        self.api.request.side_effect = [dict(libraryId='lib',url=self.data['path'],seriesId='s'),
+                                        thumbs,dict(id='s',libraryId='lib'),thumbs]
+        with patch.object(artwork,'provider',return_value=self.img), patch.object(
+                artwork,'current',side_effect=[self.old,self.new]):
+            self.assertEqual(self.sync(self.old)[0],'ready')
+        self.api.upload_komga_book_image.assert_called_once_with({},'b',*self.img)
     def test_explicit_mangadex_volume_prefers_requested_language(self):
         def entry(locale,volume,name):
             return dict(attributes=dict(locale=locale,volume=volume,fileName=name),
@@ -90,8 +105,9 @@ class CoverSyncTests(unittest.TestCase):
         self.api.request.side_effect = [
             dict(total=3,data=[entry('ja','1','jp.jpg'),entry('fr','1','fr.jpg'),entry('fr','2','wrong.jpg')]),
             self.img]
-        with patch.object(artwork,'indexed_mangadex_id',return_value='verified'):
-            self.assertEqual(artwork.provider(self.api,self.settings,{'id':'series'},1),self.img)
+        with patch.object(artwork,'indexed_mangadex_id',return_value='verified'), patch.object(
+                artwork.work_identity,'matches_mangadex_title',return_value=True):
+            self.assertEqual(artwork.provider(self.api,self.settings,{'id':'series','name':'Series'},1),self.img)
         self.assertIn('verified/fr.jpg',self.api.request.call_args.args[1])
 
     def test_background_backoff_and_explicit_retry(self):

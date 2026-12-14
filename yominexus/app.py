@@ -2703,6 +2703,14 @@ def upload_jellyfin_image(service, item, token, media, image):
 
 
 def upload_komga_series_image(service, series, media, image):
+    upload_komga_thumbnail(service, 'series', series, media, image)
+
+
+def upload_komga_book_image(service, book, media, image):
+    upload_komga_thumbnail(service, 'books', book, media, image)
+
+
+def upload_komga_thumbnail(service, resource, series, media, image):
     boundary = 'YomiNexus' + uuid.uuid4().hex
     extension = {'image/png':'png','image/webp':'webp','image/jpeg':'jpg','image/avif':'avif','image/gif':'gif'}.get(media)
     if not extension:
@@ -2713,7 +2721,7 @@ def upload_komga_series_image(service, series, media, image):
         headers['X-API-Key'] = service['secret']
     elif service.get('mode')=='basic':
         headers['Authorization'] = 'Basic '+base64.b64encode((service.get('user','')+':'+service.get('secret','')).encode()).decode()
-    target = service['url'].rstrip('/')+'/api/v1/series/'+identifier(series)+'/thumbnails?selected=true'
+    target = service['url'].rstrip('/')+'/api/v1/'+resource+'/'+identifier(series)+'/thumbnails?selected=true'
     with CLIENT.open(Request(target,data=body,headers=headers,method='POST'),timeout=30) as response:
         response.read(65536)
 

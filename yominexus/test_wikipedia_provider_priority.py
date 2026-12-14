@@ -17,6 +17,20 @@ class WikipediaProviderPriorityTests(unittest.TestCase):
         with patch.object(auto,'inventory',return_value=(self.f.sources,self.f.entries,self.f.chosen,[])),patch.object(wiki,'contents',return_value=([row],self.ref,'')):
             return auto.prepare(self.m,self.item,force=True)
 
+    def test_attached_omake_is_optional_only_with_opt_in(self):
+        for entry in self.f.chosen.values():
+            entry['manga_id'] = entry['unit']['manga_id']
+        for enabled, kind, expected in [(False,None,False),(True,None,True),(True,'final',False),
+                                        (True,'epilogue',False),(True,'ambiguous',False)]:
+            self.m.settings['assembly']['optional_fractions'] = enabled
+            row = wiki.parse('<table><tr><td>1 978-1</td></tr><tr><td><ul><li>Chapter 1</li><li>Chapter 2 + Omake</li></ul></td></tr></table>')[0]
+            if kind:
+                row['extra_kind'] = kind
+            with patch.object(auto,'inventory',return_value=(self.f.sources,self.f.entries,self.f.chosen,[])), patch.object(wiki,'contents',return_value=([row],self.ref,'')):
+                plan = auto.prepare(self.m,self.item,force=True)
+            result = plan['volumes'][0]
+            self.assertEqual(auto.accepts_unconfirmed_edition(self.m.settings,plan,result), expected)
+            self.assertEqual(result['chapters'], ['1','2'])
     def test_wikipedia_overrides_wrong_volume_tags_and_automation_queues_complete_tome(self):
         for entry in self.f.chosen.values():entry.update(hint='9',volume_conflict=True,conflict=True)
         plan=self.prepare();row=plan['volumes'][0]

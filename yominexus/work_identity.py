@@ -75,6 +75,17 @@ def matches_mangadex_title(request, provider_id, title):
         return False
     attrs = data['attributes']
     expected = {title_key(title), title_key(split_edition(title)[0])} - {''}
-    return any(title_key(value) in expected
-               for group in [attrs['title'], *(attrs.get('altTitles') or [])]
-               if isinstance(group, dict) for value in group.values() if isinstance(value, str))
+    def romanized(value):
+        return title_key(re.sub(r'(?<=\s)wo(?=\s)', 'o', value, flags=re.I))
+    for group in [attrs['title'], *(attrs.get('altTitles') or [])]:
+        if not isinstance(group, dict):
+            continue
+        for language, value in group.items():
+            if not isinstance(value, str):
+                continue
+            if title_key(value) in expected:
+                return True
+            if (language == 'ja-ro' and len(value.split()) >= 4
+                    and romanized(value) == romanized(split_edition(title)[0])):
+                return True
+    return False

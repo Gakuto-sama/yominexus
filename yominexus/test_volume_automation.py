@@ -109,6 +109,55 @@ class AutomationPrototypeTests(unittest.TestCase):
         with patch.object(auto, 'inventory', return_value=(self.sources, self.entries, self.chosen, [])), patch.object(auto, 'external_contents', return_value=(rows, self.reference, '')):
             return auto.prepare(self.manager, self.item, force=True)
 
+    def test_manual_fraction_exception_is_scoped_and_rechecked(self):
+        self.reference['name'] = 'MangaDex'
+        plan = self.prepare()
+        row = plan['volumes'][0]
+        row.update(chapters=['1','2','2.1','2.2'], missing=['2.1','2.2'], unassigned_extras=['1.5'])
+        token, kept = auto.edition_option(plan, row)
+        self.assertEqual(kept, ['1','2'])
+        for change in (dict(missing=['2']), dict(conflicts=['x']), dict(unit_review=['x']), dict(unassigned_extras=['3'])):
+            self.assertIsNone(auto.edition_option(plan, dict(row, **change)))
+        self.assertIsNone(auto.edition_option(dict(plan, downloaded_numbers=['2.1']), row))
+        with patch.object(auto, 'prepare', return_value=plan):
+            with self.assertRaises(ValueError):
+                auto.approve(self.manager, self.item, token, None)
+            row['unassigned_extras'] = []
+            with self.assertRaises(ValueError):
+                auto.approve(self.manager, self.item, token, 'yes')
+            row['unassigned_extras'] = ['1.5']
+            auto.approve(self.manager, self.item, token, 'yes')
+        saved = auto.validated_contents(self.manager, self.item, self.sources, {})
+        self.assertEqual(saved['1']['chapters'], kept)
+        self.assertEqual(saved['1']['reference']['omitted_fractions'], ['2.1','2.2'])
+    def test_special_not_downloaded_is_optional_but_broken_files_are_not(self):
+        for n in ('44.5', '44,5'):
+            self.assertEqual(auto.label(n), '44.5')
+            self.assertTrue(auto.unavailable_fraction(n, {}, {}))
+            self.assertTrue(auto.unavailable_fraction(n, {n:[dict(downloaded=False)]}, {}))
+            self.assertFalse(auto.unavailable_fraction(n, {n:[dict(downloaded=True)]}, {}))
+            self.assertFalse(auto.unavailable_fraction(n, {}, {n: {}}))
+        self.assertFalse(auto.unavailable_fraction('44', {}, {}))
+    def test_decimal_layout_in_both_directions(self):
+        ref = dict(self.reference, name='MangaDex', origin='catalogue')
+        self.manager.settings.setdefault('assembly', {})['optional_fractions'] = True
+        self.chosen['2']['unit'].update(source='Source A', manga_id=7)
+        self.chosen['2']['manga_id'] = 7
+        self.chosen['1']['manga_id'] = 7
+        for listed, present in [(True, False), (True, True), (False, True)]:
+            chapters = ['1','2'] + (['2.5'] if listed else [])
+            rows = [dict(volume=str(i), chapters=c, origin='reference', closed=False, conflicts=[], gaps=False)
+                    for i,c in enumerate([chapters, ['3','4']], 1)]
+            if present:
+                self.chosen['2.5'] = dict(hint=None, manga_id=7, unit=dict(self.chosen['1']['unit'], number='2.5'))
+                self.entries['2.5'] = [self.chosen['2.5']]
+            with patch.object(auto, 'read', return_value={}), patch.object(auto, 'inventory', return_value=(self.sources,self.entries,self.chosen,[])), patch.object(auto, 'external_contents', return_value=(rows,ref,'')):
+                plan = auto.prepare(self.manager, self.item, force=True)
+            row = plan['volumes'][0]
+            self.assertTrue(auto.accepts_unconfirmed_edition(self.manager.settings, plan, row), row)
+            self.assertEqual(row['chapters'], ['1','2','2.5'] if present else ['1','2'])
+            self.assertEqual(row.get('included_extras', []), ['2.5'] if not listed else [])
+        self.assertIsNone(auto.decimal_layout(dict(rows[0], chapters=['1','2','2.5']), rows, ref, self.entries, {}))
     def test_external_reference_requires_manual_validation_then_keeps_both_sources(self):
         plan = self.prepare()
         row = plan['volumes'][0]
@@ -221,6 +270,14 @@ class AutomationPrototypeTests(unittest.TestCase):
             archive.writestr('ComicInfo.xml', '<!DOCTYPE x [<!ENTITY x "2">]><ComicInfo><Number>9</Number><Volume>&x;</Volume></ComicInfo>')
         self.assertIsNone(auto.archive_hint(path, '9'))
 
+    def test_seventh_prince_isolated_chapter_only(self):
+        rows = [dict(volume='2',chapters=[*map(str,range(8,19)),'18.5','19','23'],conflicts=[]),
+                dict(volume='3',chapters=[str(n) for n in range(20,30) if n!=23],conflicts=[])]
+        auto.correct_catalogue_membership('different',rows)
+        self.assertIn('23',rows[0]['chapters'])
+        auto.correct_catalogue_membership('b5c415a8-2af4-44cd-8b2e-edb23800e2c8',rows)
+        self.assertEqual(rows[0]['chapters'][-2:], ['18.5','19'])
+        self.assertEqual(rows[1]['chapters'],list(map(str,range(20,30))))
     def test_existing_catalogue_reference_avoids_title_research(self):
         provider = 'b0b721ff-c388-4486-aa0f-c2b0bb321512'
         self.manager.settings.update(assembly={'komga_library':'test-library'}, komga={'url':'http://komga.test'})
@@ -229,7 +286,8 @@ class AutomationPrototypeTests(unittest.TestCase):
         def graph(service, query, variables):
             self.assertIn('query WorkIdentity', query)
             return {'manga': {}}
-        with patch.object(self.manager, 'request', side_effect=[catalogue, aggregate]) as request, patch.object(self.manager,'graph',side_effect=graph):
+        work = dict(data=dict(id=provider, type='manga', attributes=dict(title={'en':self.item['title']})))
+        with patch.object(self.manager, 'request', side_effect=[catalogue, work, aggregate]) as request, patch.object(self.manager,'graph',side_effect=graph):
             rows, reference, _ = auto.external_contents(self.manager,self.item)
         self.assertEqual(reference['id'],provider)
         self.assertEqual(reference['origin'],'catalogue')

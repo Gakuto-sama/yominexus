@@ -3,6 +3,7 @@ from hashlib import sha256
 from html import escape
 from io import BytesIO
 import json
+import work_identity
 from tome_jobs import jellyfin_item
 import os
 from pathlib import Path
@@ -103,6 +104,8 @@ def provider(api, settings, series, volume):
         if len(valid)!=1:
             return None
         mid = valid[0]
+    if not series.get('name') or not work_identity.matches_mangadex_title(api.request, mid, series['name']):
+        return None
     language = settings.get('source_language') or settings.get('ui_language','fr')
     covers = []
     for offset in range(0,500,100):
@@ -192,6 +195,11 @@ def reconcile(api, settings, data, owned):
     if not candidate:
         return 'waiting','',owned
     media,image = portrait(*candidate)
+    if result and origin == 'MangaDex' and all(x.get('type') == 'GENERATED' for x in thumbs):
+        fresh = lookup(base+'/thumbnails')
+        if fresh != thumbs:
+            return 'waiting','',owned
+        api.upload_komga_book_image(kg, result['komga_book'], media, image)
     if base and not result and not dedicated and not thumbs:
         api.upload_komga_series_image(kg,record['id'],media,image)
     if previous != digest(image):
