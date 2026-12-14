@@ -67,6 +67,18 @@ class Tables(HTMLParser):
             if chapter and self.row is not None and not self.ordered:
                 self.row['explicit'].append(Decimal(chapter[1]))
                 self.row['unnumbered_extra'] += bool(chapter[2])
+            if self.row is not None and not self.ordered and not chapter:
+                marker = re.match(
+                    r'^["“«]?\s*(final chapter|last chapter|dernier chapitre|chapitre final|'
+                    r'special (?:episode|chapter)|(?:épisode|chapitre) spécial|bonus(?: chapter)?|'
+                    r'omake|extra chapter|epilogue|épilogue)(?=["”».:\s(]|$)', text, re.I)
+                if marker and re.match(r'^\s*(?:$|[."”»:（(–—-])', text[marker.end():]):
+                    kind = marker[1].casefold()
+                    self.row['unnumbered_extra'] += 1
+                    self.row['extra_kind'] = ('final' if kind in (
+                        'final chapter','last chapter','dernier chapitre','chapitre final')
+                        else 'epilogue' if kind in ('epilogue','épilogue') else 'bonus')
+                    self.row['extra_position'] = len(self.row['explicit'])
             match = re.match(r'^\s*(\d{1,4})\.\s*["“]', text)
             if match and self.row is not None:
                 self.row['explicit'].append(int(match[1]))
@@ -125,6 +137,9 @@ def parse(document):
                            'origin':'reference', 'closed':False, 'conflicts':[], 'gaps':bool(row['unnumbered_extra']),
                            'unnumbered_extra':row['unnumbered_extra'],
                            'chapter_titles':row['titles'], 'summary':'\n\n'.join(row['paragraphs'])[:5000], 'summary_language':'en'})
+            if row.get('extra_kind'):
+                result[-1]['extra_kind'] = (row['extra_kind'] if row['extra_position'] == len(numbers)
+                                            and not row['numbers'] else 'ambiguous')
             current = None
         elif current is None and result and not header and row['paragraphs']:
             result[-1]['summary'] = '\n\n'.join(filter(None,[result[-1].get('summary',''),*row['paragraphs']]))[:5000]
@@ -188,7 +203,7 @@ def contents(manager, item, identity=None):
             saved = db.execute('SELECT payload FROM settings WHERE id=?',(key,)).fetchone()
         cached = json.loads(saved[0]) if saved else {}
         identity_id = identity.get('mangadex', '')
-        if (cached.get('version') == 10 and cached.get('identity_id', '') == identity_id
+        if (cached.get('version') == 11 and cached.get('identity_id', '') == identity_id
                 and cached.get('catalogue_titles') == catalogue_titles
                 and cached.get('checked', 0) > time.time() - (604800 if cached.get('rows') else 21600)):
             return cached.get('rows',[]), cached.get('reference',{}), cached.get('detail','')
@@ -247,12 +262,12 @@ def contents(manager, item, identity=None):
             reference = {'id':'wikipedia:'+str(data['pageid']), 'name':'Wikipédia', 'url':url, 'origin':'chapter_table','matched_title':matched_title}
             result = {'rows':rows,'reference':reference,'detail':'Sommaires Wikipédia récupérés ; édition et numérotation à valider.'}
         except (OSError, ValueError, KeyError, TypeError) as error:
-            if (cached.get('rows') and cached.get('version') == 10
+            if (cached.get('rows') and cached.get('version') == 11
                     and cached.get('identity_id') == identity_id and cached.get('catalogue_titles') == catalogue_titles):
                 result = {'rows':cached['rows'],'reference':cached['reference'],'detail':'Wikipédia indisponible : sommaires précédemment enregistrés conservés.'}
             else:
                 result = {'rows':[],'reference':{},'detail':str(error) if isinstance(error,ValueError) else 'Wikipédia indisponible ; autres références conservées.'}
-        result['checked'], result['version'], result['identity_id'] = time.time(), 10, identity_id
+        result['checked'], result['version'], result['identity_id'] = time.time(), 11, identity_id
         result['catalogue_titles'] = catalogue_titles
         with manager.db() as db:
             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(key,json.dumps(result)))

@@ -1,5 +1,6 @@
 """Request workflow. Remote downloads only happen after a recorded decision."""
 from i18n import literal as _l
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -269,6 +270,105 @@ def chapter_availability(database, item, coverage, catalogue):
             downloaded = status != 'unknown' and (chapter.get('isDownloaded') or status == 'available')
         available[chapter['id']] = bool(downloaded)
     return available
+
+
+LONG_UNIT_PAGES = 120
+
+
+def page_ratio(archive, pages, index):
+    from io import BytesIO
+    from PIL import Image
+    # Pillow needs the whole WebP/AVIF container even for dimensions.
+    with archive.open(pages[index]) as stream:
+        header = stream.read(65536)
+        if header[8:12] == b'WEBP' or header[4:8] == b'ftyp':
+            if pages[index].file_size > 4 * 1024**2:
+                return 0
+            header += stream.read(4 * 1024**2 - len(header))
+    with Image.open(BytesIO(header), formats=['JPEG','PNG','WEBP','AVIF']) as image:
+        return image.width / max(image.height, 1)
+
+
+def review_page_count(archive, pages):
+    """Estimate only for the review gate. Never split, reorder or rewrite images."""
+    count = len(pages)
+    if count < 70 or count >= LONG_UNIT_PAGES:
+        return count
+    from PIL import Image
+    try:
+        if not 0.48 <= page_ratio(archive, pages, 0) <= 0.88:
+            return count
+        spreads = sum(1.05 <= page_ratio(archive, pages, i * (count - 1) // 10) <= 1.8 for i in range(1,10))
+        if spreads >= 8:
+            return count + (count - 1) * spreads // 9
+    except (OSError, ValueError, Image.DecompressionBombError, SyntaxError):
+        pass
+    return count
+
+
+def mixed_units(units):
+    """Suggest a subset only. A page count never authorizes a native import."""
+    long = sorted((n, pages) for n, pages in units if pages >= LONG_UNIT_PAGES)
+    short = sorted((n, pages) for n, pages in units if 0 < pages < LONG_UNIT_PAGES)
+    if not long or not short:
+        return None
+    numbers = [n for n, _ in long]
+    tail = [n for n, _ in short]
+    # Do not silently classify borderline, interleaved or discontinuous runs.
+    if (numbers != list(range(numbers[0], numbers[0]+len(numbers))) or tail[0] <= numbers[-1]+1
+            or max(p for _,p in short)*2 >= min(p for _,p in long)):
+        return {'uncertain': True}
+    return dict(first=numbers[0], last=numbers[-1], start=tail[0], end=tail[-1],
+                count=len(numbers), rest=len(tail), minimum=min(p for _,p in long),
+                maximum=max(p for _,p in short),
+                token=hashlib.sha256(json.dumps(sorted(units)).encode()).hexdigest())
+
+
+def native_preview(database, row):
+    return mixed_units(registered_counts(database, row) or [])
+
+
+@lru_cache(maxsize=4096)
+def archive_count(path, size, modified, inode):
+    with ZipFile(path) as archive:
+        return review_page_count(archive, chapter_retirement.pages_of(archive))
+
+
+def automatic_run(counts, previous):
+    if not counts or len(counts) > 100 or len({n for n,_ in counts}) != len(counts):
+        return False
+    if any(n < 1 or n > 9999 or pages <= 0 for n,pages in counts):
+        return False
+    proposal = mixed_units(counts)
+    if proposal and proposal.get('uncertain'):
+        return False
+    long = sorted((n,p) for n,p in counts if p >= LONG_UNIT_PAGES)
+    if not long or (not previous and len(long) < 3):
+        return False
+    numbers = sorted(previous) + [n for n,_ in long]
+    sizes = [p for _,p in long]
+    return numbers == list(range(1,len(numbers)+1)) and max(sizes) <= 2 * min(sizes)
+
+
+def registered_counts(database, row):
+    root, _ = chapter_retirement.roots()
+    scope = set(json.loads(row['scope']))
+    units = []
+    for record in registered_chapters(database, row):
+        if record['manga_id'] != row['manga_id'] or record['chapter_id'] not in scope:
+            continue
+        path = root / record['folder'] / record['file']
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            return None
+        try:
+            number = Decimal(record['number'])
+            if not number.is_finite() or number != int(number):
+                return None
+            stat = path.stat()
+            units.append((int(number), archive_count(path, stat.st_size, stat.st_mtime_ns, stat.st_ino)))
+        except (OSError, BadZipFile, InvalidOperation, ValueError):
+            return None
+    return units if len(units) == len(scope) else None
 
 
 def attach_native_ids(book, row, chapter_id):
@@ -995,6 +1095,7 @@ class Manager:
         archive_urls = {path: url for url, paths in by_url.items() for path in paths}
         known_urls = {(c.get('realUrl') or '').strip().rstrip('/') for c in catalogue}
         covered = set()
+        retired_ids = set()
         with self.db() as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='mm_tome_jobs'").fetchone():
                 for recipe, result, state in db.execute("SELECT recipe,result,state FROM mm_tome_jobs WHERE json_extract(recipe,'$.server')=? AND json_extract(recipe,'$.manga_id')=?", (row['server'],row['manga_id'])):
@@ -1005,6 +1106,8 @@ class Manager:
                     if state == 'error' and result.get('content_review', {}).get('status') == 'quarantined':
                         continue
                     covered.update(result.get('withdrawal_manifest', []))
+                    if state == 'done' and result.get('withdrawal_done'):
+                        retired_ids.update(result.get('chapter_ids', []))
         pairs = []
         imported = {}
         verified = verified_volume_units(self.database, row)
@@ -1048,7 +1151,12 @@ class Manager:
                 raise ValueError(_l('Publication : numéro ambigu dans les chapitres existants.'))
             records[n] = dict(server=row['server'],series=target_series,number=str(n.normalize()),folder=str(original.parent.relative_to(sources)),file=original.name,link_name=existing.name,manga_id=candidate['manga_id'],chapter_id=entries[0]['id'],source=candidate['source_name'],retired=0)
             self.record_chapter(records[n])
+        # Suwayomi can still flag retired inputs as downloaded after assembly.
+        retired = {r['chapter_id'] for r in records.values() if r['retired']
+                   and r['manga_id'] == row['manga_id'] and r['file'] in covered}
         for chapter in chapters.values():
+            if chapter['id'] in retired_ids and chapter['id'] in retired:
+                continue
             volume = native_volume_number(chapter.get('name') or '')
             if volume is None:
                 matches = [path for path in chapter_archive_matches(files, chapter, known_urls)
@@ -1176,28 +1284,114 @@ class Manager:
         return json.loads(result[0]) if result else {}
 
     def confirm_native_volume_batch(self, row, confirmed, metadata=None):
+        if confirmed != 'yes':
+            raise ValueError(_l('Confirmez les tomes d’origine pour une demande Manga téléchargée et validée.'))
+        self._register_native(row, metadata)
+
+    def _remaining_native_ids(self, row, jobs):
+        scope = set(json.loads(row['scope']))
+        if not jobs:
+            return scope
+        root, reading = chapter_retirement.roots()
+        target = reading / series_target(self.database,row)
+        covered = set()
+        volumes = set()
+        for _, recipe, state, result in jobs:
+            if (state != 'done' or recipe.get('manga_id') != row['manga_id']
+                    or not result.get('withdrawal_done') or not result.get('chapter_ids')):
+                return set()
+            output = reading / result.get('relative','')
+            if output.parent != target or output.is_symlink() or not output.is_file():
+                return set()
+            volumes.add(int(recipe['volume']))
+            covered.update(result['chapter_ids'])
+        # Only backfill a contiguous prefix before the first published build.
+        remaining = set()
+        seen = set()
+        numbers = set()
+        for record in registered_chapters(self.database,row):
+            cid = record['chapter_id']
+            if cid not in scope or record['manga_id'] != row['manga_id']:
+                continue
+            if cid in seen:
+                return set()
+            seen.add(cid)
+            n = Decimal(record['number'])
+            if not n.is_finite() or n <= 0:
+                return set()
+            if cid in covered:
+                if not record['retired'] or n <= min(volumes):
+                    return set()
+                continue
+            if record['retired']:
+                return set()
+            if n != int(n) and n > max(volumes):
+                # Leave short fractional extras linked and outside the volume mapping.
+                path = root / record['folder'] / record['file']
+                if path.is_symlink() or not path.resolve().is_relative_to(root):
+                    return set()
+                with ZipFile(path) as archive:
+                    if not 0 < len(chapter_retirement.pages_of(archive)) <= 40:
+                        return set()
+                continue
+            if n != int(n) or n >= min(volumes):
+                return set()
+            remaining.add(cid)
+            numbers.add(int(n))
+        if seen != scope or not numbers or max(numbers)+1 != min(volumes) or not covered.intersection(scope):
+            return set()
+        return remaining
+
+    def auto_native_batch(self, row, queue_snapshot):
+        import tome_jobs
+        if (row['kind'] != 'manga' or not self.settings.get('assembly', {}).get('automatic')
+                or not self.settings['assembly'].get('enabled') or not os.environ.get('MANGA_PUBLICATION_ROOT')):
+            return False
+        saved = verified_volume_units(self.database, row)
+        if set(json.loads(row['scope'])).intersection(saved):
+            return False
+        jobs = tome_jobs.series_jobs(self.settings, self.database, row['id'])
+        try:
+            eligible = self._remaining_native_ids(row, jobs)
+        except (BadZipFile, InvalidOperation, ValueError):
+            return False
+        if not eligible:
+            return False
+        counts = registered_counts(self.database, dict(row, scope=json.dumps(sorted(eligible))))
+        if not automatic_run(counts, [unit['volume'] for unit in saved.values()]):
+            return False
+        remote = queue_snapshot()
+        if remote is None or remote.get('queue'):
+            return False
+        try:
+            self._register_native(row, None, automatic=True, eligible=eligible)
+        except (BadZipFile, InvalidOperation, SyntaxError) as error:
+            raise ValueError(_l('Vérifiez les couvertures des tomes.')) from error
+        return True
+
+    def _register_native(self, row, metadata, *, automatic=False, eligible=None):
         import tome_jobs
 
         recovered = self.native_reclassification_ready(row)
-        if (confirmed != 'yes' or row['kind'] != 'manga' or (row['state'] != 'downloaded' and not recovered)
+        if (row['kind'] != 'manga' or (row['state'] != 'downloaded' and not recovered)
                 or row['approval'] not in {'manual', 'automatic'}):
             raise ValueError(_l('Confirmez les tomes d’origine pour une demande Manga téléchargée et validée.'))
         if not self.settings.get('assembly', {}).get('enabled') or not os.environ.get('MANGA_PUBLICATION_ROOT'):
             raise ValueError(_l('Configurez la destination de publication Manga.'))
-        if tome_jobs.series_jobs(self.settings, self.database, row['id']) and not recovered:
+        if not automatic and tome_jobs.series_jobs(self.settings, self.database, row['id']) and not recovered:
             raise ValueError(_l('Cette série a déjà des tâches d’assemblage. Vérifiez leur historique avant de reclasser les fichiers.'))
         sources, reading = chapter_retirement.roots()
         folder = downloaded_series_folder(sources, row['source_name'], row['title'])
         destination = reading / series_target(self.database, row)
-        if destination.parent != reading or destination.is_symlink() or native_volumes(self.database, row):
+        if destination.parent != reading or destination.is_symlink() or (not automatic and native_volumes(self.database, row)):
             raise ValueError(_l('Destination de publication invalide ou tomes d’origine déjà importés.'))
-        selected = set(json.loads(row['scope']))
+        selected = eligible if automatic else set(json.loads(row['scope']))
         if not 1 <= len(selected) <= 100:
             raise ValueError(_l('Sélectionnez entre 1 et 100 tomes d’origine par demande.'))
         catalogue = self.local_chapters(row['manga_id'])
         index = chapter_archive_index(folder)
         urls = {(c.get('realUrl') or '').strip().rstrip('/') for c in catalogue}
-        records, numbers = [], set()
+        records, numbers, counts = [], set(), []
         for chapter in catalogue:
             if chapter['id'] not in selected or chapter.get('isDownloaded') is not True:
                 continue
@@ -1211,17 +1405,47 @@ class Manager:
             source = matches[0]
             with ZipFile(source) as archive:
                 pages = chapter_retirement.pages_of(archive)
+                estimate = review_page_count(archive, pages)
+                if automatic and estimate >= LONG_UNIT_PAGES:
+                    if not 0.48 <= page_ratio(archive, pages, 0) <= 0.88:
+                        raise ValueError(_l('Vérifiez les couvertures des tomes.'))
+                    if any((destination / f'{term} {volume}.cbz').exists() for term in ('Tome','Volume')):
+                        raise ValueError(_l('Destination de publication invalide ou tomes d’origine déjà importés.'))
                 if not pages or sum(entry.file_size for entry in archive.infolist()) > 2 * 1024**3 or archive.testzip() is not None:
                     raise ValueError(f"{_l('Archive non valide pour le tome ')}{volume}.")
             with source.open('rb') as original:
                 digest = hashlib.file_digest(original, 'sha256').hexdigest()
             records.append((row['server'], row['manga_id'], chapter['id'], volume, source.name, digest))
             numbers.add(number)
+            counts.append((volume,estimate))
         if len(records) != len(selected):
             raise ValueError(_l('Tous les fichiers de la demande doivent être téléchargés et vérifiables.'))
+        proposal = mixed_units(counts)
+        token = (metadata or {}).get('mixed_token')
+        if proposal and proposal.get('uncertain'):
+            raise ValueError(_l('Tailles hétérogènes. Vérifiez les fichiers avant tout import groupé.'))
+        if not automatic and (proposal or token) and (not proposal or token != proposal['token'] or recovered):
+            raise ValueError(_l('Lot mixte détecté. Rouvrez la fiche et vérifiez les tomes proposés.'))
+        if proposal:
+            records = [r for r in records if proposal['first'] <= r[3] <= proposal['last']]
+        if automatic:
+            import series_ui
+            live = self.download_status()
+            if (live is None or live.get('queue') or self.series_paused(row['manga_id'])
+                    or not series_ui.automation(self,row)['enabled'] or recovered
+                    or self._remaining_native_ids(row, tome_jobs.series_jobs(self.settings, self.database, row['id'])) != selected):
+                raise ValueError(_l('Assemblage en attente.'))
         with LOCK, self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
             saved = verified_volume_units(self.database, row)
-            if saved:
+            previous = [unit['volume'] for unit in saved.values()]
+            if automatic:
+                current = db.execute("SELECT state,scope,approval FROM mm_requests WHERE id=?", (row['id'],)).fetchone()
+                if (not current or tuple(current) != (row['state'],row['scope'],row['approval'])
+                        or selected.intersection(saved) or not automatic_run(counts, previous)
+                        or sorted(previous) != sorted(native_volumes(self.database,row))):
+                    raise ValueError(_l('Assemblage en attente.'))
+            elif saved:
                 raise ValueError(_l('Cette source contient déjà des tomes vérifiés. Vérifiez la publication en cours.'))
             if metadata:
                 edition = {k: metadata.get(k, '').strip()[:160] for k in ('work_title', 'publisher', 'edition_name')}
@@ -1233,6 +1457,9 @@ class Manager:
                 db.execute("UPDATE mm_requests SET state='downloaded',reason=? WHERE id=?", (_l('Tomes d’origine confirmés ; assemblage antérieur conservé en quarantaine.'), row['id']))
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='mm_publication'").fetchone():
                 db.execute("UPDATE mm_publication SET done=0,checked=datetime('now','-6 minutes') WHERE request_id=?", (row['id'],))
+            if automatic:
+                self.event(db, row['id'], 'yominexus', 'nativeVolumesDetected', str(len(records)))
+                return
             self.event(db, row['id'], 'manga-manager-admin', 'nativeVolumesConfirmed', f"{len(records)}{_l(' tomes d’origine confirmés')}")
 
     def native_reclassification_ready(self, row):

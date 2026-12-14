@@ -632,6 +632,70 @@ def restore_missing_tome_links(settings, database, request, job, recipe, result)
         db.execute('UPDATE mm_tome_jobs SET result=?, detail=? WHERE id=?', (json.dumps(result), _l('Tome absent. Liens des chapitres restaurés, réindexation demandée.'), job))
 
 
+def extend_published(settings, database, graph, job, old, result, row):
+    """Append one referenced extra without changing existing page positions or book paths."""
+    targets = {'assembly':settings['assembly'], 'komga':settings['komga']['url'],
+               'komf':settings.get('komf',{}).get('url',''), 'jellyfin':settings['jellyfin']['url']}
+    if (old.get('approval_basis') != 'unconfirmed_edition_policy' or old.get('approved_in_ui')
+            or not same_targets(old.get('targets'), targets) or old['server'] != settings['suwayomi']['url']
+            or not result.get('published_signature') or not result.get('withdrawal_done')
+            or old['sources'] != [row['reference'].get('url')] or old.get('missing_chapters')
+            or row.get('provider_hint_differences') or not row.get('inferred_bonus')
+            or row['chapters'][-1] != row['inferred_bonus'] or row['chapters'][:-1] != old['chapters']
+            or row['units'][:-1] != old['source_units'] or result.get('content_review')):
+        return False
+    root = Path(os.environ.get('MANGA_ASSEMBLY_OUTPUT','/assembled')).resolve()
+    output = root / result['relative']
+    if (output.parent != root / publication_series(old) or not output.resolve().is_relative_to(root)
+            or output.is_symlink() or output.stat().st_nlink != 1
+            or volume_builder.sig(output) != result['published_signature']):
+        return False
+    recipe = dict(old, chapters=row['chapters'], source_units=row['units'],
+                  inferred_bonus=row['inferred_bonus'], plan_fingerprint=row['fingerprint'])
+    files, ids = inputs(recipe, settings, graph, database)
+    if ids[:-1] != result['chapter_ids'] or [volume_builder.sig(p) for p in files[:-1]] != result['inputSignatures']:
+        return False
+    backup = output.with_name('.'+output.name+'.before-extra.bak')
+    if backup.exists() or backup.is_symlink():
+        return False
+    staged = output.with_name('.'+uuid.uuid4().hex+'.staged')
+    built = volume_builder.build_volume(files, staged, recipe['title'], str(recipe['volume']), recipe['chapters'],
+                                        notes=_l('Sources conservées. Référence : ') + ' '.join(recipe['sources']))
+    try:
+        def images(archive):
+            return [(i.filename,i.CRC,i.file_size) for i in archive.infolist() if i.filename != 'ComicInfo.xml']
+        with zipfile.ZipFile(output) as before, zipfile.ZipFile(staged) as after:
+            original = images(before)
+            if not original or original != images(after)[:len(original)] or before.testzip():
+                return False
+        if built['chapters'][:-1] != result['chapters']:
+            return False
+        updated = dict(result, **built, chapter_ids=ids, output_bytes=staged.stat().st_size,
+                       previous_archive=backup.name, published_signature=volume_builder.sig(staged))
+        for field in ('scan_requested','jellyfin_scan','withdrawal_done','published_at'):
+            updated.pop(field,None)
+        swapped = False
+        try:
+            with closing(database()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                saved = db.execute("SELECT recipe,result FROM mm_tome_jobs WHERE id=? AND state='done'",(job,)).fetchone()
+                if (not saved or json.loads(saved[0]) != old or json.loads(saved[1]) != result
+                        or volume_builder.sig(output) != result['published_signature']):
+                    return False
+                os.link(output,backup)
+                os.replace(staged,output)
+                swapped = True
+                db.execute("UPDATE mm_tome_jobs SET recipe=?,result=?,state='indexing',detail='',updated=CURRENT_TIMESTAMP WHERE id=?",
+                           (json.dumps(recipe),json.dumps(updated),job))
+        except Exception:
+            if swapped:
+                os.replace(backup,output)
+            raise
+        return True
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def withdraw_chapter_links(settings,database,request,job,recipe,result,output,name):
     cfg = settings['assembly']
     komga, jellyfin = settings['komga'], settings['jellyfin']
@@ -896,14 +960,29 @@ def _tick(settings, database, graph, request, upload_image):
             import work_identity
             komf_enabled = bool(settings.get('komf', {}).get('url'))
             provider_id = recipe.get('provider_id')
-            if komf_enabled and not provider_id and result.get('komga_series'):
+            if not provider_id and result.get('komga_series'):
                 try:
                     provider_id = indexed_mangadex_id(settings, request, result['komga_series'])
                 except (OSError, ValueError, KeyError, TypeError):
                     provider_id = ''
-                work_identity.validate(work_identity.source_ids(settings['suwayomi'], graph,
-                    [recipe['manga_id']] + [u['manga_id'] for u in recipe.get('source_units', []) if u.get('manga_id')]), provider_id)
-                if provider_id:
+            if provider_id:
+                try:
+                    work_identity.validate(work_identity.source_ids(settings['suwayomi'], graph,
+                        [recipe['manga_id']] + [u['manga_id'] for u in recipe.get('source_units', []) if u.get('manga_id')]), provider_id)
+                    matched = work_identity.matches_mangadex_title(request, provider_id, recipe['title'])
+                    warning = _l('Titre MangaDex incompatible. Métadonnées et jaquette externes ignorées.')
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    matched = False
+                    warning = _l('Identité MangaDex non vérifiée. Enrichissement suspendu.')
+                if not matched:
+                    result.update(metadata_warning=warning, metadata_verified=False,
+                                  provider_cover=False, komf_accepted=False, skip_external=True)
+                    for field in ('metadata_summary','tome_description','description_series_summaries'):
+                        result.pop(field, None)
+                    update(database,job,'jellyfin',result)
+                    return
+                result.pop('skip_external',None)
+                if not recipe.get('provider_id'):
                     recipe['provider_id'] = provider_id
                     with closing(database()) as db, db:
                         db.execute("UPDATE mm_tome_jobs SET recipe=? WHERE id=? AND state='metadata'",
@@ -911,8 +990,6 @@ def _tick(settings, database, graph, request, upload_image):
             if not komf_enabled or not provider_id:
                 result['metadata_warning'] = (_l('Fiche MangaDex absente de la validation.') if settings.get('komf', {}).get('url') else _l('Komf non configuré ; métadonnées existantes conservées.'))
                 update(database,job,'metadata_check',result);return
-            work_identity.validate(work_identity.source_ids(settings['suwayomi'], graph,
-                [recipe['manga_id']] + [u['manga_id'] for u in recipe.get('source_units', []) if u.get('manga_id')]), provider_id)
             # Persist intent first: a timeout may happen after Komf accepted the task.
             update(database,job,'metadata_check',result)
             result['enrichment_requested_at']=time.time()
@@ -971,6 +1048,9 @@ def _tick(settings, database, graph, request, upload_image):
                 item['LockedFields']=list(dict.fromkeys([*(item.get('LockedFields') or []),'Overview']))
             request(jellyfin,'Items/'+item['Id'],item,jellyfin_token=token)
             try:
+                if result.get('skip_external'):
+                    # Let Jellyfin use its local CBZ cover and keep existing artwork.
+                    raise ValueError(result.get('metadata_warning'))
                 media,image=request(komga,'api/v1/books/'+result['komga_book']+'/thumbnail',image=True)
                 replace_owned_cover=False
                 if result.get('provider_cover') and result.get('jellyfin_cover_sha256'):

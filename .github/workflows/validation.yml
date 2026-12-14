@@ -13,6 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: "python -m pip install --only-binary=:all: Pillow==13.0.0"
       - name: Python and HTTP security tests
         working-directory: yominexus
         run: python -B -m unittest discover -p 'test_*.py'
