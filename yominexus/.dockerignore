@@ -4,10 +4,14 @@
 !*.js
 !*.css
 !locales/
+locales/**
 !locales/*.json
 !yn_runtime/
+yn_runtime/**
 !yn_runtime/**/*.py
-test_*.py
+**/test_*.py
+**/local_*
+**/*_debug.py
 smoke_install.py
 enable-komf.py
 **/__pycache__/

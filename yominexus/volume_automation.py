@@ -35,6 +35,8 @@ def read(manager, item):
 
 
 def save(manager, item, plan):
+    if plan.get('version') == 24 and 'file_snapshot' not in plan:
+        plan['file_snapshot'] = file_snapshot(plan)
     with manager.db() as db:
         db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key(manager, item), json.dumps(plan)))
     return plan
@@ -126,7 +128,7 @@ def archive_hint(path, chapter_number):
         metadata = ElementTree.fromstring(data)
         if number(metadata.findtext('Number')) != number(chapter_number):
             return None
-        return label(metadata.findtext(_l('Volume')))
+        return label(metadata.findtext('Volume'))
     except (OSError, KeyError, BadZipFile, ElementTree.ParseError, RuntimeError, NotImplementedError):
         return None
 
@@ -146,6 +148,7 @@ def inventory(manager, item):
         sources.append(source)
         try:
             folder = downloaded_series_folder(root, row['source_name'], row['title'])
+            source['folder'] = str(folder.relative_to(root))
             index = chapter_archive_index(folder)
         except ValueError:
             folder, index = None, ({}, {})
@@ -237,6 +240,12 @@ def chapter_unit_review(units):
     return review
 
 
+def identity_scope(manager, item):
+    return [manager.settings.get('komga', {}).get('url'),
+            manager.settings.get('assembly', {}).get('komga_library'),
+            item.get('manga_id'), item.get('title'), item.get('edition')]
+
+
 def catalog_identity(manager, item):
     settings = manager.settings
     library = settings.get('assembly', {}).get('komga_library')
@@ -250,7 +259,13 @@ def catalog_identity(manager, item):
     try:
         data = manager.request(settings['komga'], 'api/v1/series?' + urlencode({'search': title, 'size': 30}))
     except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        cached = read(manager, item)
+        previous = cached.get('catalog_identity', {})
+        confirmed = None
+        if cached.get('identity_scope') == identity_scope(manager, item):
+            confirmed = previous.get('mangadex')
+        work_identity.validate(source_refs, confirmed)
+        return {'komga_unavailable': True, 'mangadex': next(iter(source_refs), confirmed)}
     refs, identities = set(), []
     for series in data.get('content', []):
         metadata = series.get('metadata', {})
@@ -347,7 +362,7 @@ def reference_from_titles(manager, item):
     return str(uuid.UUID(matches[0]['id']))
 
 
-def external_contents(manager, item):
+def external_contents(manager, item, identity=None):
     if manager.settings.get('komf', {}).get('url'):
         import assembly_settings
         try:
@@ -357,7 +372,11 @@ def external_contents(manager, item):
         if not enabled.get('mangaDex', {}).get('enabled'):
             return ([], {}, _l('MangaDex désactivé dans Komf ; aucun sommaire externe demandé.'))
     service = {'url': 'https://api.mangadex.org', 'mode': 'none'}
-    provider = known_reference(manager, item)
+    if identity is None:
+        identity = catalog_identity(manager, item)
+    provider = identity.get('mangadex')
+    if not provider and identity.get('komga_unavailable'):
+        return [], {}, _l('Komga indisponible. Recherche MangaDex par titre différée.')
     if provider and not work_identity.matches_mangadex_title(manager.request, provider, item['title']):
         return [], {'rejected_id': provider}, _l('Le titre MangaDex ne correspond pas à la série. Vérifiez le lien Komga.')
     origin = 'catalogue' if provider else 'titles'
@@ -405,6 +424,12 @@ def correct_catalogue_membership(provider, rows):
             row['membership_correction'] = 'https://reincarnated-as-the-7th-prince.fandom.com/wiki/Manga_Chapter_023'
 
 
+def compatible_edition(current, saved):
+    # Older plans have no edition. They remain suggestions, never approvals.
+    def normalized(value):
+        return ' '.join(unicodedata.normalize('NFKC', value or '').casefold().split())
+    left, right = normalized(current), normalized(saved)
+    return not left or not right or left == right
 def registered_contents(manager, item):
     """Recover stored plans and executed recipes for this exact series, without approving them."""
     wanted = {title_key(item['title']), title_key(series_target(manager.database,item))}
@@ -419,13 +444,18 @@ def registered_contents(manager, item):
     with manager.db() as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if 'volume_plans' in tables:
-            for title, volume, chapters, reference in db.execute('SELECT series,volume,chapters,references_text FROM volume_plans'):
-                if title_key(title) in wanted:
+            columns = {r[1] for r in db.execute('PRAGMA table_info(volume_plans)')}
+            edition_column = 'edition' if 'edition' in columns else 'NULL'
+            for title, volume, chapters, reference, edition in db.execute(
+                    'SELECT series,volume,chapters,references_text,' + edition_column + ' FROM volume_plans'):
+                if title_key(title) in wanted and compatible_edition(item.get('edition'), edition):
                     add(volume,json.loads(chapters),reference)
         if 'mm_tome_jobs' in tables:
             for raw in db.execute("SELECT recipe FROM mm_tome_jobs WHERE state!='error'"):
                 recipe = json.loads(raw[0])
-                if recipe.get('server') == manager.server and title_key(recipe.get('reading_series') or recipe.get('title','')) in wanted:
+                if (recipe.get('server') == manager.server
+                        and title_key(recipe.get('reading_series') or recipe.get('title','')) in wanted
+                        and compatible_edition(item.get('edition'), recipe.get('edition'))):
                     add(recipe['volume'],recipe['chapters']+recipe.get('missing_chapters',[]),' ; '.join(recipe.get('sources',[])))
     if not choices:
         return [], {}, ''
@@ -484,17 +514,51 @@ def mark_final_volume(manager, reference, rows, chosen):
         return
 
 
+def file_snapshot(plan):
+    """Stat source directories and selected inputs without reopening the archives."""
+    root = Path(os.environ.get('MANGA_ASSEMBLY_SOURCES', '/sources')).resolve()
+    paths = {Path(s['folder']) for s in plan.get('sources', []) if s.get('folder')}
+    for row in plan.get('volumes', []):
+        for unit in row.get('units', []):
+            if unit.get('folder') and unit.get('file'):
+                paths.add(Path(unit['folder']) / unit['file'])
+    digest = hashlib.sha256()
+    for relative in sorted(paths):
+        try:
+            path = root / relative
+            if relative.is_absolute() or '..' in relative.parts or not path.resolve().is_relative_to(root):
+                return 'invalid'
+            stat = path.lstat()
+            signature = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+        except (OSError, RuntimeError):
+            signature = None
+        digest.update(json.dumps([str(relative), signature]).encode())
+    return digest.hexdigest()
+
+
+def source_ready(row):
+    return bool(row['closed'] and len(row['providers']) == 1 and row['chapters']
+                and len(row['units']) == len(row['chapters'])
+                and not any(row.get(k) for k in ('missing', 'conflicts', 'unit_review', 'gaps',
+                                                 'bonus_unidentified', 'provider_hint_differences')))
 def prepare(manager, item, force=False):
     cached = read(manager, item)
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
     optional = bool(manager.settings.get('assembly', {}).get('optional_fractions'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 23 and cached.get('optional_fractions') == optional and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if (not force and cached.get('version') == 24 and cached.get('optional_fractions') == optional
+            and cached.get('catalog_identity') == identity and cached.get('identity_scope') == identity_scope(manager, item)
+            and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus
+            and cached.get('checked', 0) > time.time() - 300
+            and cached.get('file_snapshot') == file_snapshot(cached)):
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=23, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=24, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan['identity_scope'] = identity_scope(manager, item)
+    if identity.get('komga_unavailable'):
+        warnings.append(_l('Komga indisponible. Nouvelle vérification au prochain passage.'))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -547,7 +611,7 @@ def prepare(manager, item, force=False):
         if not external:
             wiki_detail = detail
             try:
-                external, reference, detail = external_contents(manager, item)
+                external, reference, detail = external_contents(manager, item, identity)
             except (OSError, ValueError, KeyError, TypeError):
                 detail = _l('Références externes indisponibles.')
             if not external and saved_rows:
@@ -688,7 +752,7 @@ def prepare(manager, item, force=False):
                 row['conflicts'].append(n)
         if len(langs) > 1:
             row['conflicts'].append(_l('Langues différentes'))
-        row['auto_ready'] = row['origin'] == 'source' and row['closed'] and not row['gaps'] and len(row['providers']) == 1
+        row['auto_ready'] = False
         row['reference'] = row.get('reference',plan['reference'])
         row['fingerprint'] = contents_fingerprint(manager,item,sources,row,row['reference'])
         with manager.db() as db:
@@ -703,6 +767,8 @@ def prepare(manager, item, force=False):
         row['unit_review'] = chapter_unit_review(row['units'])
         if alternatives and not row['approved']:
             row['conflicts'].append(_l('Sommaires différents entre fournisseur et référence ; édition à vérifier.'))
+        if row['origin'] == 'source':
+            row['auto_ready'] = source_ready(row)
         if (not row['approved'] and row['volume'] not in confirmed
                 and any(r['volume'] == row['volume'] and r['chapters'] == row['chapters']
                         for r in plan['reference_rows'])):

@@ -12,6 +12,8 @@
   "Le titre MangaDex ne correspond pas à la série. Vérifiez le lien Komga.": "The MangaDex title does not match the series. Check the Komga link.",
   "Fractionnement possible · tomes concernés :": "Possible split chapters · affected volumes:",
   "Plusieurs chapitres consécutifs ont des subdivisions décimales. Vérifiez que le récit est complet. Cet avertissement ne bloque pas l’assemblage.": "Several consecutive chapters have decimal subdivisions. Check that the story is complete. This warning does not block assembly.",
+  "Komga indisponible. Recherche MangaDex par titre différée.": "Komga is unavailable. MangaDex title search postponed.",
+  "Komga indisponible. Nouvelle vérification au prochain passage.": "Komga is unavailable. The next check will retry.",
   "Jaquettes et métadonnées": "Covers and metadata",
   "Synchronisation automatique des jaquettes": "Automatically sync covers",
   "Les images personnalisées sont conservées. Les vérifications se font en arrière-plan.": "Custom covers are preserved. Checks run in the background.",

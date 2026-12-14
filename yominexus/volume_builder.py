@@ -48,6 +48,8 @@ def build_volume(inputs, destination, title, volume, labels, notes=None):
     destination.parent.mkdir(parents=True, exist_ok=True)
     pending = destination.with_name('.' + destination.name + '.pending')
     before = [sig(path) for path in inputs]
+    if len({tuple(signature[:2]) for signature in before}) != len(before):
+        raise ValueError(_l('Une archive est associée à plusieurs chapitres.'))
     checks, chapters = [], []
     page, total_bytes = 0, 0
     xml = None

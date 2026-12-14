@@ -156,7 +156,7 @@ def inputs(recipe, settings, graph, database=None):
         except zipfile.BadZipFile as error:
             raise ValueError('Archive CBZ invalide : '+filename) from error
         files.append(path); ids.append(matches[0]['id'])
-    if len(set(files)) != len(files):
+    if len({tuple(volume_builder.sig(path)[:2]) for path in files}) != len(files):
         raise ValueError(_l('Une archive est associée à plusieurs chapitres.'))
     return files, ids
 
