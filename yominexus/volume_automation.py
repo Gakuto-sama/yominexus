@@ -475,7 +475,26 @@ def external_contents(manager, item):
         rows.append(dict(volume=v, chapters=chapters, origin='reference', closed=False, conflicts=[], gaps=False))
     for row in rows:
         row['conflicts'] = [n for n in row['chapters'] if len(memberships[n]) > 1]
+    correct_catalogue_membership(provider, rows)
     return rows, {'id': provider, 'name': 'MangaDex', 'url': 'https://mangadex.org/title/' + provider, 'origin': origin}, ''
+
+
+def correct_catalogue_membership(provider, rows):
+    # https://reincarnated-as-the-7th-prince.fandom.com/wiki/Manga_Chapter_023
+    # Only repair the documented isolated misassignment in this exact edition.
+    if provider != 'b5c415a8-2af4-44cd-8b2e-edb23800e2c8':
+        return
+    pair = [r for r in rows if r['volume'] in ('2', '3')]
+    if len(pair) != 2 or any(r['conflicts'] for r in pair):
+        return
+    second, third = sorted(pair, key=lambda r: r['volume'])
+    if (second['volume'] == '2' and third['volume'] == '3'
+            and second['chapters'] == [*map(str, range(8,19)), '18.5', '19', '23']
+            and third['chapters'] == [str(n) for n in range(20,30) if n != 23]):
+        second['chapters'].remove('23')
+        third['chapters'].insert(3, '23')
+        for row in pair:
+            row['membership_correction'] = 'https://reincarnated-as-the-7th-prince.fandom.com/wiki/Manga_Chapter_023'
 
 
 def registered_contents(manager, item):
@@ -720,7 +739,7 @@ def prepare(manager, item, force=False):
     reusable = previous_reference and (policy or previous_reference.get('name') != 'Wikipédia') and not selected
     if previous_reference.get('name') == 'MangaDex' and previous_reference.get('id') != plan['reference'].get('id'):
         reusable = False
-    if reusable and not rows:
+    if reusable and not rows and cached.get('volumes'):
         rows = [dict(volume=r['volume'], chapters=r['chapters'], origin=r['origin'], closed=False, conflicts=r.get('conflicts', []), gaps=r.get('gaps', False)) for r in cached.get('volumes', [])]
         plan['reference'] = previous_reference
         plan['detail'] = _l('Référence indisponible : sommaires précédemment identifiés conservés.')
@@ -979,7 +998,9 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
             recipe['included_extras'] = row['included_extras']
         if row.get('attached_bonus'):
             recipe['attached_bonus'] = True
-        if omitted or row.get('decimal_policy') or row.get('standalone_extras') or row.get('included_extras') or row.get('attached_bonus'):
+        if row.get('membership_correction'):
+            recipe['sources'].append(row['membership_correction'])
+        if omitted or row.get('decimal_policy') or row.get('standalone_extras') or row.get('included_extras') or row.get('attached_bonus') or row.get('membership_correction'):
             recipe['optional_fractions'] = True
             recipe['omitted_fractions'] = omitted or []
         if row.get('inferred_bonus') and not approved:

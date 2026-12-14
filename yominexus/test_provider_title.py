@@ -23,6 +23,13 @@ class ProviderTitleTests(unittest.TestCase):
         for title in ('Flowers', 'The Flowers of Evil 2', '華', ''):
             self.assertFalse(work_identity.matches_mangadex_title(request,self.identifier,title))
 
+    def test_japanese_particle_only_in_romanized_titles(self):
+        match = work_identity.matches_mangadex_title
+        req = self.provider('Kimama ni Majutsu o Kiwamemasu', [{'en':'This is o something'}])
+        self.assertTrue(match(req,self.identifier,'Kimama ni Majutsu wo Kiwamemasu'))
+        self.assertFalse(match(req,self.identifier,'Kimama ni Majutsu wo Kiwamemasu 2'))
+        self.assertFalse(match(req,self.identifier,'This is wo something'))
+        self.assertFalse(match(req,self.identifier,'Blame!'))
     def test_mismatch_and_outage_skip_komf_but_continue_publication(self):
         for request in (self.provider('Unrelated anthology', []), Mock(side_effect=TimeoutError)):
             with tempfile.TemporaryDirectory() as root:

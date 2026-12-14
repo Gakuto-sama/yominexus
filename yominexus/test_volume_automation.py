@@ -270,6 +270,14 @@ class AutomationPrototypeTests(unittest.TestCase):
             archive.writestr('ComicInfo.xml', '<!DOCTYPE x [<!ENTITY x "2">]><ComicInfo><Number>9</Number><Volume>&x;</Volume></ComicInfo>')
         self.assertIsNone(auto.archive_hint(path, '9'))
 
+    def test_seventh_prince_isolated_chapter_only(self):
+        rows = [dict(volume='2',chapters=[*map(str,range(8,19)),'18.5','19','23'],conflicts=[]),
+                dict(volume='3',chapters=[str(n) for n in range(20,30) if n!=23],conflicts=[])]
+        auto.correct_catalogue_membership('different',rows)
+        self.assertIn('23',rows[0]['chapters'])
+        auto.correct_catalogue_membership('b5c415a8-2af4-44cd-8b2e-edb23800e2c8',rows)
+        self.assertEqual(rows[0]['chapters'][-2:], ['18.5','19'])
+        self.assertEqual(rows[1]['chapters'],list(map(str,range(20,30))))
     def test_existing_catalogue_reference_avoids_title_research(self):
         provider = 'b0b721ff-c388-4486-aa0f-c2b0bb321512'
         self.manager.settings.update(assembly={'komga_library':'test-library'}, komga={'url':'http://komga.test'})
