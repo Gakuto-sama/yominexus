@@ -47,9 +47,10 @@ jobs:
           from pathlib import Path
           service = json.loads((Path(os.environ['RUNNER_TEMP']) / 'stack.json').read_text())['services']['komf']
           assert '@sha256:' in service['image']
-          check, = [line.strip() for line in service['command'][-1].splitlines() if 'sha256sum' in line]
-          subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'sh',
-                          service['image'], '-ec', check], check=True)
+          import re
+          checksum, = re.findall(r"echo '([0-9a-f]{64}  komf-app-1\.0\.0-SNAPSHOT-all\.jar)' \| sha256sum -c -", service['command'][-1])
+          subprocess.run(['docker', 'run', '-i', '--rm', '--network', 'none', '--read-only', '--cap-drop=ALL', '--entrypoint', 'sha256sum',
+                          service['image'], '-c', '-'], input=checksum + '\n', text=True, check=True)
           PY
       - name: Smoke test isolated container
         run: |

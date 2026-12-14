@@ -225,5 +225,3 @@
         document.addEventListener("click", event => {if (event.target.closest?.(".smart-search-btn")) schedule();}, true);
         addEventListener("hashchange", schedule); addEventListener("resize", schedule); schedule();
     }
-
-    // Geometry is independent of Jellyfin's theme and of LTR/RTL ordering.

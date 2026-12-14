@@ -17,10 +17,12 @@
 
     /* include webtoon */
 
+
     /* include requests */
 
     /* include search */
 
+    // Geometry is independent of Jellyfin's theme and of LTR/RTL ordering.
     function menuButtonFits(rect, header, obstacles, viewportWidth) {
         if (rect.width < 44 || rect.height < 44 || rect.left < 0 || rect.right > viewportWidth ||
             rect.top < header.top - 1 || rect.bottom > header.bottom + 1) return false;
