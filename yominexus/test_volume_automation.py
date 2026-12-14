@@ -155,8 +155,8 @@ class AutomationPrototypeTests(unittest.TestCase):
                 plan = auto.prepare(self.manager, self.item, force=True)
             row = plan['volumes'][0]
             self.assertTrue(auto.accepts_unconfirmed_edition(self.manager.settings, plan, row), row)
-            self.assertEqual(row['chapters'], ['1','2','2.5'] if listed and present else ['1','2'])
-            self.assertEqual(row.get('standalone_extras', []), ['2.5'] if not listed else [])
+            self.assertEqual(row['chapters'], ['1','2','2.5'] if present else ['1','2'])
+            self.assertEqual(row.get('included_extras', []), ['2.5'] if not listed else [])
         self.assertIsNone(auto.decimal_layout(dict(rows[0], chapters=['1','2','2.5']), rows, ref, self.entries, {}))
     def test_external_reference_requires_manual_validation_then_keeps_both_sources(self):
         plan = self.prepare()

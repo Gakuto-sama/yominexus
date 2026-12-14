@@ -630,11 +630,11 @@ def prepare(manager, item, force=False):
     optional = bool(manager.settings.get('assembly', {}).get('optional_fractions'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 21 and cached.get('optional_fractions') == optional and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if not force and cached.get('version') == 22 and cached.get('optional_fractions') == optional and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=21, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=22, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -723,6 +723,8 @@ def prepare(manager, item, force=False):
     elif reusable and plan['reference'].get('id') == previous_reference.get('id'):
         by_volume = {r['volume']:r for r in rows}
         for old in cached.get('volumes', []):
+            if old.get('included_extras'):
+                old = dict(old, chapters=[n for n in old['chapters'] if n not in old['included_extras']])
             new = by_volume.get(old['volume'])
             if old.get('reference', previous_reference) != previous_reference or (new and new.get('reference', previous_reference) != previous_reference):
                 continue
@@ -774,7 +776,23 @@ def prepare(manager, item, force=False):
         if (extras and all(n in chosen and not chosen[n].get('conflict') for n in extras)
                 and (separate_extras(row, row.get('reference', plan['reference']), extras, infer_bonus)
                      or (layout is not None and all(number(n) % 1 for n in extras)))):
-            row['standalone_extras'] = extras
+            included = []
+            if layout is not None:
+                for n in extras:
+                    base = str(int(number(n)))
+                    unit = chosen[n]['unit']
+                    if (base in row['chapters'] and base in chosen
+                            and unit['number'] == n
+                            and unit['manga_id'] == chosen[base]['unit']['manga_id']
+                            and chosen[n].get('hint') in (None, row['volume'])
+                            and not chosen[n].get('volume_conflict')):
+                        included.append(n)
+            if included:
+                row['included_extras'] = included
+                row['chapters'] = sorted(row['chapters'] + included, key=number)
+                assigned_numbers.update(included)
+            if len(included) != len(extras):
+                row['standalone_extras'] = [n for n in extras if n not in included]
         elif extras:
             row['gaps'] = True
             row['unassigned_extras'] = extras
@@ -945,7 +963,9 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
         recipe = dict(title=series_target(manager.database, item), reading_series=series_target(manager.database, item), source=' · '.join(row['providers']), manga_id=units[0]['manga_id'], server=manager.server, folder=units[0]['folder'], volume=row['volume'], chapters=row['chapters'], source_units=units, edition=item['edition'] or _l('Français'), sources=[reference.get('url') or _l('Numérotation de tomes des fournisseurs Suwayomi')], provider_id=plan.get('catalog_identity', {}).get('mangadex') or '' if reference.get('name') != 'MangaDex' else reference['id'], approved_in_ui=True, missing_chapters=[], automation_prototype=True, plan_fingerprint=row['fingerprint'], approval_basis='manual' if approved else 'unconfirmed_edition_policy' if policy_accepted else 'verified_reference' if row['origin'] == 'reference' else 'source_numbering', edition_confirmed=bool(approved))
         recipe['approved_in_ui'] = bool(approved)
         omitted = row.get('omitted_fractions') or reference.get('omitted_fractions')
-        if omitted or row.get('decimal_policy') or row.get('standalone_extras'):
+        if row.get('included_extras'):
+            recipe['included_extras'] = row['included_extras']
+        if omitted or row.get('decimal_policy') or row.get('standalone_extras') or row.get('included_extras'):
             recipe['optional_fractions'] = True
             recipe['omitted_fractions'] = omitted or []
         if row.get('inferred_bonus') and not approved:
@@ -1026,6 +1046,8 @@ def panel(manager, item, csrf, show_volumes=True):
                 body += _l('<p>Sommaire validé pour cette édition · conservé en priorité.</p>')
             if row.get('omitted_fractions'):
                 body += '<p>' + _l('Décimaux non téléchargés, non inclus : ') + esc(', '.join(row['omitted_fractions'])) + '</p>'
+            if row.get('included_extras'):
+                body += '<p>' + _l('Chapitres hors sommaire intégrés au tome : ') + esc(', '.join(row['included_extras'])) + '</p>'
             if row.get('standalone_extras'):
                 body += '<p>' + _l('Fichiers conservés séparément : ') + esc(', '.join(row['standalone_extras'])) + '</p>'
             if reference.get('omitted_fractions'):
