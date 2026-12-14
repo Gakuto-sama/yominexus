@@ -1,6 +1,7 @@
 """Compare explicit work identifiers; titles cannot establish work identity."""
 import re
 import uuid
+import unicodedata
 from urllib.parse import urlsplit
 
 
@@ -57,3 +58,23 @@ def split_edition(title):
                     and not re.search(r'[-–—:(\[]\s*' + re.escape(edition), title, re.I)):
         return title, ''
     return base, edition
+
+
+def title_key(title):
+    # Keep letters and numbers in every script, including Japanese and Korean.
+    value = unicodedata.normalize('NFKC', title).casefold()
+    return ''.join(ch for ch in value if ch.isalnum())
+
+
+def matches_mangadex_title(request, provider_id, title):
+    """An ID is required independently. Never pick a search result by title alone."""
+    identifier = str(uuid.UUID(provider_id))
+    data = request({'url':'https://api.mangadex.org', 'mode':'none'},
+                   'manga/' + identifier, timeout=8)['data']
+    if data['id'] != identifier or data.get('type') != 'manga':
+        return False
+    attrs = data['attributes']
+    expected = {title_key(title), title_key(split_edition(title)[0])} - {''}
+    return any(title_key(value) in expected
+               for group in [attrs['title'], *(attrs.get('altTitles') or [])]
+               if isinstance(group, dict) for value in group.values() if isinstance(value, str))

@@ -960,14 +960,29 @@ def _tick(settings, database, graph, request, upload_image):
             import work_identity
             komf_enabled = bool(settings.get('komf', {}).get('url'))
             provider_id = recipe.get('provider_id')
-            if komf_enabled and not provider_id and result.get('komga_series'):
+            if not provider_id and result.get('komga_series'):
                 try:
                     provider_id = indexed_mangadex_id(settings, request, result['komga_series'])
                 except (OSError, ValueError, KeyError, TypeError):
                     provider_id = ''
-                work_identity.validate(work_identity.source_ids(settings['suwayomi'], graph,
-                    [recipe['manga_id']] + [u['manga_id'] for u in recipe.get('source_units', []) if u.get('manga_id')]), provider_id)
-                if provider_id:
+            if provider_id:
+                try:
+                    work_identity.validate(work_identity.source_ids(settings['suwayomi'], graph,
+                        [recipe['manga_id']] + [u['manga_id'] for u in recipe.get('source_units', []) if u.get('manga_id')]), provider_id)
+                    matched = work_identity.matches_mangadex_title(request, provider_id, recipe['title'])
+                    warning = _l('Titre MangaDex incompatible. Métadonnées et jaquette externes ignorées.')
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    matched = False
+                    warning = _l('Identité MangaDex non vérifiée. Enrichissement suspendu.')
+                if not matched:
+                    result.update(metadata_warning=warning, metadata_verified=False,
+                                  provider_cover=False, komf_accepted=False, skip_external=True)
+                    for field in ('metadata_summary','tome_description','description_series_summaries'):
+                        result.pop(field, None)
+                    update(database,job,'jellyfin',result)
+                    return
+                result.pop('skip_external',None)
+                if not recipe.get('provider_id'):
                     recipe['provider_id'] = provider_id
                     with closing(database()) as db, db:
                         db.execute("UPDATE mm_tome_jobs SET recipe=? WHERE id=? AND state='metadata'",
@@ -975,8 +990,6 @@ def _tick(settings, database, graph, request, upload_image):
             if not komf_enabled or not provider_id:
                 result['metadata_warning'] = (_l('Fiche MangaDex absente de la validation.') if settings.get('komf', {}).get('url') else _l('Komf non configuré ; métadonnées existantes conservées.'))
                 update(database,job,'metadata_check',result);return
-            work_identity.validate(work_identity.source_ids(settings['suwayomi'], graph,
-                [recipe['manga_id']] + [u['manga_id'] for u in recipe.get('source_units', []) if u.get('manga_id')]), provider_id)
             # Persist intent first: a timeout may happen after Komf accepted the task.
             update(database,job,'metadata_check',result)
             result['enrichment_requested_at']=time.time()
@@ -1035,6 +1048,9 @@ def _tick(settings, database, graph, request, upload_image):
                 item['LockedFields']=list(dict.fromkeys([*(item.get('LockedFields') or []),'Overview']))
             request(jellyfin,'Items/'+item['Id'],item,jellyfin_token=token)
             try:
+                if result.get('skip_external'):
+                    # Let Jellyfin use its local CBZ cover and keep existing artwork.
+                    raise ValueError(result.get('metadata_warning'))
                 media,image=request(komga,'api/v1/books/'+result['komga_book']+'/thumbnail',image=True)
                 replace_owned_cover=False
                 if result.get('provider_cover') and result.get('jellyfin_cover_sha256'):
