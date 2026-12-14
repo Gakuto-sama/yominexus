@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
-const source = readFileSync(new URL('./bridge.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('./bridge-search.js', import.meta.url), 'utf8');
 const a = source.indexOf('    function requestSearchContext(');
 const b = source.indexOf('    function installRequestSearch()', a);
 assert.ok(a >= 0 && b > a);

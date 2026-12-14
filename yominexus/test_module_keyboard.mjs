@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 
-const source = readFileSync(new URL('./bridge.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('./bridge-requests.js', import.meta.url), 'utf8');
 const a = source.indexOf('    function isolateRequestEditing(');
 const b = source.indexOf('    function openRequests(', a);
 const {protect, restore, isolate} = new Function(source.slice(a, b) + '\nreturn {protect:protectModuleKeyboard,restore:restoreRequestSearchFocus,isolate:isolateRequestEditing};')();

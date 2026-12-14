@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+from yn_runtime.chapter_selection import catalogue_number, preferred_chapter_ids
 import sqlite3
 import threading
 import unicodedata
@@ -237,39 +238,6 @@ def native_volumes(database, item):
 
 def chapter_coverage(database, item):
     return chapter_retirement.coverage(database, item.get('server', ''), series_target(database, item))
-
-def catalogue_number(chapter):
-    try:
-        number = Decimal(str(chapter.get('chapterNumber')).replace(',', '.'))
-    except InvalidOperation:
-        return None
-    return number if number.is_finite() else None
-
-
-def preferred_chapter_ids(catalogue, selected):
-    """Resolve explicit official/unofficial pairs within one source and selection."""
-    wanted = set(selected)
-    groups = {}
-    for chapter in catalogue:
-        if chapter['id'] not in wanted:
-            continue
-        n = catalogue_number(chapter)
-        if n is not None and n > 0:
-            groups.setdefault(n, []).append(chapter)
-    for n, pair in groups.items():
-        if len(pair) != 2:
-            continue
-        variants = {(c.get('scanlator') or '').strip().casefold(): c for c in pair}
-        if set(variants) != {'official', 'unofficial'}:
-            continue
-        for c in pair:
-            match = re.match(r'^(?:ch\.?|chapter|chapitre)\s*(\d+(?:[.,]\d+)?)(?=\s|$)', c.get('name') or '', re.I)
-            if not match or Decimal(match[1].replace(',', '.')) != n:
-                break
-        else:
-            wanted.discard(variants['unofficial']['id'])
-    return [cid for cid in selected if cid in wanted]
-
 
 def chapter_state(coverage, chapter):
     return coverage.get(catalogue_number(chapter), (None, None))

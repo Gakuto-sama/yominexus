@@ -4,7 +4,7 @@ import test from 'node:test';
 
 // Exercise the actual lookup function with controlled network responses. No
 // browser session, credentials or Jellyfin state is needed for these failures.
-const source = readFileSync(new URL('./bridge.js', import.meta.url), 'utf8');
+const source = readFileSync(new URL('./bridge-webtoon.js', import.meta.url), 'utf8');
 const start = source.indexOf('        async function discoverNavigation(');
 const end = source.indexOf('        retry.onclick =', start);
 assert.ok(start >= 0 && end > start);
