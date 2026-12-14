@@ -438,6 +438,8 @@ def sync_reading_order(settings,database,request):
 
 
 def sync_tome_covers(settings,database,request):
+    if not settings.get('artwork_sync', True):
+        return
     cfg=settings.get('assembly',{})
     if not cfg.get('enabled'):return
     initialize(database)
@@ -1056,7 +1058,9 @@ def _tick(settings, database, graph, request, upload_image):
                 if result.get('provider_cover') and result.get('jellyfin_cover_sha256'):
                     _,current_image=request(jellyfin,'Items/'+item['Id']+'/Images/Primary',image=True,jellyfin_token=token)
                     replace_owned_cover=hashlib.sha256(current_image).hexdigest()==result['jellyfin_cover_sha256']
-                if not item.get('ImageTags',{}).get('Primary') or replace_owned_cover or (result.get('provider_cover') and result.get('komf_accepted') and not result.get('jellyfin_item')):
+                if (settings.get('artwork_sync', True) and not item.get('LockData')
+                        and 'Images' not in (item.get('LockedFields') or [])
+                        and (not item.get('ImageTags',{}).get('Primary') or replace_owned_cover)):
                     upload_image(jellyfin,item['Id'],token,media,image)
                     result['jellyfin_cover_sha256']=hashlib.sha256(image).hexdigest()
                 result['jellyfin_cover']=True

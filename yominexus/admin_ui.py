@@ -3,6 +3,7 @@ from i18n import literal as _l
 from contextlib import closing
 from html import escape
 import admin_auth
+import artwork
 import i18n
 from requests_manager import module_allowed
 
@@ -122,6 +123,7 @@ SETTINGS_TABS = {
     'libraries': 'Bibliothèques et lecture',
     'users': 'Gestion des utilisateurs',
     'account': 'Mon compte',
+    'artwork': 'Jaquettes et métadonnées',
     'backup': 'Sauvegardes',
     'diagnostic': 'Diagnostic',
     'logs': 'Journaux',
@@ -235,6 +237,8 @@ def page(path, params, settings, csrf, helpers, notice="", error=False):
         body += _l('</div><p>Les sources, langues et quotas peuvent encore soumettre une demande à validation manuelle.</p></article>')
     elif path == "/admin/activity":
         body = _l('<article class="mm-panel"><h2>Dernières opérations</h2>') + recent_activity(helpers['database']) + '</article>'
+    elif tab == 'artwork':
+        body = artwork.panel(helpers['database'], settings, csrf, form)
     elif tab == 'account':
         account = settings.get('admin_access', {})
         account_fields = field('username', _l('Identifiant'), account.get('username', ''))

@@ -1,4 +1,12 @@
 {
+  "Jaquettes et métadonnées": "Covers and metadata",
+  "Synchronisation automatique des jaquettes": "Automatically sync covers",
+  "Les images personnalisées sont conservées. Les vérifications se font en arrière-plan.": "Custom covers are preserved. Checks run in the background.",
+  "Rechercher les jaquettes manquantes": "Find missing covers",
+  "Resynchroniser avec Jellyfin": "Resync with Jellyfin",
+  "Synchronisée": "Synced",
+  "Image existante conservée": "Existing image preserved",
+  "En attente de jaquette": "Waiting for cover",
   "Dossier fournisseur absent ou ambigu.": "The source folder is missing or matches more than one folder.",
   "Sommaire enregistré différent": "The saved chapter list differs",
   "Chapitres hors sommaire à vérifier :": "Review chapters missing from the chapter list:",
