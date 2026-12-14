@@ -88,8 +88,8 @@ def panel(settings, csrf, request):
     option = '<label><input type="checkbox" name="accept_unconfirmed_edition" value="yes"' + acceptance + _l('> Accepter automatiquement les sommaires Wikipédia même si l’édition n’est pas confirmée</label><p>Autorise l’assemblage sans confirmation manuelle de l’édition pour une liste Wikipédia structurée, sans conflit détecté et dont toutes les archives sont présentes. L’édition reste indiquée comme non confirmée. Les propositions MangaDex partielles et les tomes incomplets restent bloqués.</p>')
     optional = ' checked' if settings.get('assembly', {}).get('optional_fractions') else ''
     option += '<label><input type="checkbox" name="optional_fractions" value="yes"' + optional + '>'
-    option += _l('Autoriser l’assemblage sans les chapitres spéciaux non téléchargés') + '</label>'
-    option += '<p>' + _l('Pour toutes les séries, les décimaux absents peuvent être ignorés si le découpage est fiable. Les décimaux téléchargés hors sommaire restent séparés. Les chapitres entiers restent obligatoires.') + '</p>'
+    option += _l('Autoriser l’assemblage sans les chapitres décimaux non téléchargés (bonus, épisodes spéciaux…)') + '</label>'
+    option += '<p>' + _l('Un chapitre comme 44,5 peut aussi faire partie du récit. Pour toutes les séries, cette option permet de l’ignorer s’il n’est pas téléchargé et si le découpage est fiable. Les décimaux téléchargés hors sommaire restent séparés. Les chapitres entiers restent obligatoires.') + '</p>'
     body = body.replace(_l('<button>Enregistrer l’automatisation</button>'), option + _l('<button>Enregistrer l’automatisation</button>'))
     summaries=settings.get('tome_summaries',{})
     retirement = settings.get('chapter_retirement', {})
