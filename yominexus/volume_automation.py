@@ -569,6 +569,11 @@ def reliable_reference(row, rows, entries):
     official = EDITORIAL_CONTENTS.get(ref['id'], {}).get(row['volume'])
     if official:
         return tuple(row['chapters']) == official[2]
+    return continuous_boundaries(row, rows, entries)
+
+
+def continuous_boundaries(row, rows, entries):
+    ref = row['reference']
     chapters = list(map(number, row['chapters']))
     v = number(row['volume'])
     if (v != int(v) or len(chapters) < 2 or chapters[0] < 1
@@ -585,16 +590,44 @@ def reliable_reference(row, rows, entries):
                 and (chapters[0] == 1 if v == 1 else previous and number(previous[-1]) == chapters[0]-1))
 
 
+def decimal_layout(row, rows, ref, entries, chosen):
+    """Compare integer boundaries, preserving all explicitly mapped files."""
+    from volume_workflow import EDITORIAL_CONTENTS
+    if (ref.get('name') != 'MangaDex' or ref.get('origin') not in ('catalogue', 'titles')
+            or not ref.get('id') or row['volume'] in EDITORIAL_CONTENTS.get(ref['id'], {})
+            or row.get('gaps') or row.get('conflicts') or row.get('unnumbered_extra')):
+        return None
+    def core(r):
+        return [n for n in r['chapters'] if not number(n) % 1]
+    main = core(row)
+    if (not main or row['chapters'][0] != main[0]
+            or not any(r['volume'] == row['volume'] and r['chapters'] == row['chapters']
+                       and r.get('reference', ref) == ref for r in rows)):
+        return None
+    nearby = [dict(r, chapters=core(r)) for r in rows
+              if abs(number(r['volume']) - number(row['volume'])) <= 1
+              and r['chapters'] and r['chapters'][0] in core(r)]
+    if not continuous_boundaries(dict(row, reference=ref, chapters=main), nearby,
+                                 {n for n in entries if not number(n) % 1}):
+        return None
+    omitted = [n for n in row['chapters'] if n not in chosen]
+    if any(n in entries or not number(n) % 1 for n in omitted):
+        return None
+    if len({chosen[n]['unit']['manga_id'] for n in row['chapters'] if n in chosen}) != 1:
+        return None
+    return omitted
+
+
 def prepare(manager, item, force=False):
     cached = read(manager, item)
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
     infer_bonus = bool(manager.settings.get('assembly', {}).get('accept_unconfirmed_edition'))
     identity = catalog_identity(manager, item)
-    if not force and cached.get('version') == 19 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
+    if not force and cached.get('version') == 20 and cached.get('catalog_identity') == identity and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus and cached.get('checked', 0) > time.time() - 300:
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=19, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=20, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['catalog_identity'] = identity
     if not sources:
         plan['detail'] = _l('Aucune source téléchargée et validée pour cette série.')
@@ -713,12 +746,19 @@ def prepare(manager, item, force=False):
             row['bonus_unidentified'] = not associate_numberless_bonus(row, entries, chosen, assigned_numbers, infer_bonus)
             if row['bonus_unidentified']:
                 warnings.append(f"{_l('Tome ')}{row['volume']}{_l(' : bonus à identifier. Vérifiez le sommaire de cette édition.')}")
+        layout = None
+        if infer_bonus and row['volume'] not in confirmed and row['origin'] == 'reference':
+            layout = decimal_layout(row, plan['reference_rows'], row.get('reference', plan['reference']), entries, chosen)
+            if layout:
+                row['omitted_fractions'] = layout
+                row['chapters'] = [n for n in row['chapters'] if n not in layout]
         # Include unassigned extras up to the next integer, including a trailing .5.
         start, end = number(row['chapters'][0]), int(number(row['chapters'][-1])) + 1
         extras = sorted((n for n in entries if start <= number(n) < end
                          and n not in assigned_numbers), key=number)
         if (extras and all(n in chosen and not chosen[n].get('conflict') for n in extras)
-                and separate_extras(row, row.get('reference', plan['reference']), extras, infer_bonus)):
+                and (separate_extras(row, row.get('reference', plan['reference']), extras, infer_bonus)
+                     or (layout is not None and all(number(n) % 1 for n in extras)))):
             row['standalone_extras'] = extras
         elif extras:
             row['gaps'] = True
@@ -765,6 +805,13 @@ def prepare(manager, item, force=False):
                 and any(r['volume'] == row['volume'] and r['chapters'] == row['chapters']
                         for r in plan['reference_rows'])):
             row['auto_ready'] |= reliable_reference(row, plan['reference_rows'], entries)
+        if (layout is not None and not row['approved'] and not row['unit_review']
+                and not row['gaps'] and not row['conflicts'] and not row['missing']
+                and len(row['providers']) == 1 and not row.get('provider_hint_differences')
+                and (layout or row.get('standalone_extras') or any(number(n) % 1 for n in row['chapters'])
+                     or any(number(n) % 1 for r in plan['reference_rows']
+                            if number(r['volume']) == number(row['volume']) - 1 for n in r['chapters']))):
+            row['auto_ready'] = True
         plan['volumes'].append(row)
     if any(r['origin'] == 'reference' and (r['auto_ready'] or accepts_unconfirmed_edition(manager.settings, plan, r)) for r in plan['volumes']):
         plan['detail'] = _l('Les tomes complets au découpage vérifié sont prêts pour l’assemblage automatique.')
@@ -953,6 +1000,10 @@ def panel(manager, item, csrf, show_volumes=True):
             body += _l('<p>Sommaire ') + (_l('trouvé sur ') + esc(_l('Wikipédia') if reference.get('name') == 'Wikipédia' else reference.get('name', _l('la source'))) if row['origin'] == 'reference' else _l('fourni par la source')) + ' : ' + esc(', '.join(row['chapters'])) + '</p>'
             if row['approved']:
                 body += _l('<p>Sommaire validé pour cette édition · conservé en priorité.</p>')
+            if row.get('omitted_fractions'):
+                body += '<p>' + _l('Décimaux absents du catalogue source, non inclus : ') + esc(', '.join(row['omitted_fractions'])) + '</p>'
+            if row.get('standalone_extras'):
+                body += '<p>' + _l('Fichiers conservés séparément : ') + esc(', '.join(row['standalone_extras'])) + '</p>'
             if reference.get('omitted_fractions'):
                 body += '<p>' + _l('Exclus de cette édition après validation : ') + esc(', '.join(reference['omitted_fractions'])) + '</p>'
             if row.get('provider_hint_differences'):

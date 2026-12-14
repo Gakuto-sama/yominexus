@@ -130,6 +130,26 @@ class AutomationPrototypeTests(unittest.TestCase):
         saved = auto.validated_contents(self.manager, self.item, self.sources, {})
         self.assertEqual(saved['1']['chapters'], kept)
         self.assertEqual(saved['1']['reference']['omitted_fractions'], ['2.1','2.2'])
+    def test_decimal_layout_in_both_directions(self):
+        ref = dict(self.reference, name='MangaDex', origin='catalogue')
+        self.manager.settings.setdefault('assembly', {})['accept_unconfirmed_edition'] = True
+        self.chosen['2']['unit'].update(source='Source A', manga_id=7)
+        self.chosen['2']['manga_id'] = 7
+        self.chosen['1']['manga_id'] = 7
+        for listed, present in [(True, False), (True, True), (False, True)]:
+            chapters = ['1','2'] + (['2.5'] if listed else [])
+            rows = [dict(volume=str(i), chapters=c, origin='reference', closed=False, conflicts=[], gaps=False)
+                    for i,c in enumerate([chapters, ['3','4']], 1)]
+            if present:
+                self.chosen['2.5'] = dict(manga_id=7, unit=dict(self.chosen['1']['unit'], number='2.5'))
+                self.entries['2.5'] = [self.chosen['2.5']]
+            with patch.object(auto, 'inventory', return_value=(self.sources,self.entries,self.chosen,[])), patch.object(auto, 'external_contents', return_value=(rows,ref,'')):
+                plan = auto.prepare(self.manager, self.item, force=True)
+            row = plan['volumes'][0]
+            self.assertTrue(row['auto_ready'], row)
+            self.assertEqual(row['chapters'], ['1','2','2.5'] if listed and present else ['1','2'])
+            self.assertEqual(row.get('standalone_extras', []), ['2.5'] if not listed else [])
+        self.assertIsNone(auto.decimal_layout(dict(rows[0], chapters=['1','2','2.5']), rows, ref, self.entries, {}))
     def test_external_reference_requires_manual_validation_then_keeps_both_sources(self):
         plan = self.prepare()
         row = plan['volumes'][0]

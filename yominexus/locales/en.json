@@ -4,6 +4,7 @@
   "Fichiers conservés séparément : ": "Files kept separately: ",
   "Je confirme que mon édition est complète sans ces chapitres : ": "I confirm my edition is complete without these chapters: ",
   "Valider ce tome sans les décimaux absents": "Approve this volume without the missing fractional chapters",
+  "Décimaux absents du catalogue source, non inclus : ": "Fractional chapters absent from the source catalog and not included: ",
   "Jaquettes et métadonnées": "Covers and metadata",
   "Synchronisation automatique des jaquettes": "Automatically sync covers",
   "Les images personnalisées sont conservées. Les vérifications se font en arrière-plan.": "Custom covers are preserved. Checks run in the background.",
