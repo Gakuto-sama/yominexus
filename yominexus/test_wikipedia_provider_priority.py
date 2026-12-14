@@ -18,6 +18,8 @@ class WikipediaProviderPriorityTests(unittest.TestCase):
             return auto.prepare(self.m,self.item,force=True)
 
     def test_attached_omake_is_optional_only_with_opt_in(self):
+        for entry in self.f.chosen.values():
+            entry['manga_id'] = entry['unit']['manga_id']
         for enabled, kind, expected in [(False,None,False),(True,None,True),(True,'final',False),
                                         (True,'epilogue',False),(True,'ambiguous',False)]:
             self.m.settings['assembly']['optional_fractions'] = enabled
