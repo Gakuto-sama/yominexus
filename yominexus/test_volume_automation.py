@@ -141,12 +141,12 @@ class AutomationPrototypeTests(unittest.TestCase):
             rows = [dict(volume=str(i), chapters=c, origin='reference', closed=False, conflicts=[], gaps=False)
                     for i,c in enumerate([chapters, ['3','4']], 1)]
             if present:
-                self.chosen['2.5'] = dict(manga_id=7, unit=dict(self.chosen['1']['unit'], number='2.5'))
+                self.chosen['2.5'] = dict(hint=None, manga_id=7, unit=dict(self.chosen['1']['unit'], number='2.5'))
                 self.entries['2.5'] = [self.chosen['2.5']]
-            with patch.object(auto, 'inventory', return_value=(self.sources,self.entries,self.chosen,[])), patch.object(auto, 'external_contents', return_value=(rows,ref,'')):
+            with patch.object(auto, 'read', return_value={}), patch.object(auto, 'inventory', return_value=(self.sources,self.entries,self.chosen,[])), patch.object(auto, 'external_contents', return_value=(rows,ref,'')):
                 plan = auto.prepare(self.manager, self.item, force=True)
             row = plan['volumes'][0]
-            self.assertTrue(row['auto_ready'], row)
+            self.assertTrue(auto.accepts_unconfirmed_edition(self.manager.settings, plan, row), row)
             self.assertEqual(row['chapters'], ['1','2','2.5'] if listed and present else ['1','2'])
             self.assertEqual(row.get('standalone_extras', []), ['2.5'] if not listed else [])
         self.assertIsNone(auto.decimal_layout(dict(rows[0], chapters=['1','2','2.5']), rows, ref, self.entries, {}))

@@ -811,7 +811,7 @@ def prepare(manager, item, force=False):
                 and (layout or row.get('standalone_extras') or any(number(n) % 1 for n in row['chapters'])
                      or any(number(n) % 1 for r in plan['reference_rows']
                             if number(r['volume']) == number(row['volume']) - 1 for n in r['chapters']))):
-            row['auto_ready'] = True
+            row['decimal_policy'] = True
         plan['volumes'].append(row)
     if any(r['origin'] == 'reference' and (r['auto_ready'] or accepts_unconfirmed_edition(manager.settings, plan, r)) for r in plan['volumes']):
         plan['detail'] = _l('Les tomes complets au découpage vérifié sont prêts pour l’assemblage automatique.')
@@ -871,8 +871,8 @@ def accepts_unconfirmed_edition(settings, plan, row):
     """An explicit policy can waive edition confirmation, never missing files or conflicts."""
     reference = row.get('reference',plan.get('reference',{}))
     return bool(settings.get('assembly',{}).get('accept_unconfirmed_edition')
-                and reference.get('name') == 'Wikipédia'
-                and reference.get('origin') == 'chapter_table'
+                and ((reference.get('name') == 'Wikipédia' and reference.get('origin') == 'chapter_table')
+                     or (reference.get('name') == 'MangaDex' and row.get('decimal_policy')))
                 and row.get('chapters') and not row.get('conflicts') and not row.get('gaps')
                 and not row.get('unit_review') and not row.get('bonus_unidentified')
                 and not row.get('missing') and len(row.get('units',[])) == len(row['chapters']))
@@ -924,6 +924,8 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
         reference = row.get('reference',plan.get('reference',{}))
         recipe = dict(title=series_target(manager.database, item), reading_series=series_target(manager.database, item), source=' · '.join(row['providers']), manga_id=units[0]['manga_id'], server=manager.server, folder=units[0]['folder'], volume=row['volume'], chapters=row['chapters'], source_units=units, edition=item['edition'] or _l('Français'), sources=[reference.get('url') or _l('Numérotation de tomes des fournisseurs Suwayomi')], provider_id=plan.get('catalog_identity', {}).get('mangadex') or '' if reference.get('name') != 'MangaDex' else reference['id'], approved_in_ui=True, missing_chapters=[], automation_prototype=True, plan_fingerprint=row['fingerprint'], approval_basis='manual' if approved else 'unconfirmed_edition_policy' if policy_accepted else 'verified_reference' if row['origin'] == 'reference' else 'source_numbering', edition_confirmed=bool(approved))
         recipe['approved_in_ui'] = bool(approved)
+        if row.get('omitted_fractions'):
+            recipe['omitted_fractions'] = row['omitted_fractions']
         if row.get('inferred_bonus') and not approved:
             recipe['inferred_bonus'] = row['inferred_bonus']
         try:
