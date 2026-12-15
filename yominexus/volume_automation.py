@@ -1,5 +1,6 @@
 """Prototype: plan tomes from the series' existing sources, preserving provenance."""
 from i18n import literal as _l, text as translate_status
+import i18n
 import hashlib
 import json
 import os
@@ -549,13 +550,14 @@ def prepare(manager, item, force=False):
     identity = catalog_identity(manager, item)
     if (not force and cached.get('version') == 24 and cached.get('optional_fractions') == optional
             and cached.get('catalog_identity') == identity and cached.get('identity_scope') == identity_scope(manager, item)
+            and cached.get('wiki_language') == i18n.language(manager.settings)
             and cached.get('wikipedia') == policy and cached.get('infer_bonus') == infer_bonus
             and cached.get('checked', 0) > time.time() - 300
             and cached.get('file_snapshot') == file_snapshot(cached)):
         return cached
     sources, entries, chosen, warnings = inventory(manager, item)
     downloaded = set(chosen) | {n for n, options in entries.items() if any(e.get('downloaded') for e in options)}
-    plan = dict(version=24, optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
+    plan = dict(version=24, wiki_language=i18n.language(manager.settings), optional_fractions=optional, wikipedia=policy, infer_bonus=infer_bonus, checked=time.time(), sources=sources, volumes=[], warnings=warnings, detail='', reference={}, downloaded_numbers=sorted(downloaded, key=number))
     plan['identity_scope'] = identity_scope(manager, item)
     if identity.get('komga_unavailable'):
         warnings.append(_l('Komga indisponible. Nouvelle vérification au prochain passage.'))
