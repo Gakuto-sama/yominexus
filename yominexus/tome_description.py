@@ -21,8 +21,8 @@ def chapter_title(raw):
 
 
 class Cache:
-    def __init__(self,database,settings):
-        self.settings=settings
+    def __init__(self,database,settings=None):
+        self.settings=settings or {}
         self.database=database
 
     @contextmanager

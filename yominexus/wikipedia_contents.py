@@ -189,7 +189,7 @@ def fetch(params, language='en'):
     with urlopen(req, timeout=15) as response:
         # Refuse redirects away from Wikimedia's API.
         from urllib.parse import urlsplit
-        if urlsplit(response.url).hostname != host:
+        if urlsplit(response.url).hostname != host or urlsplit(response.url).scheme != 'https':
             raise ValueError('Redirection Wikipédia inattendue.')
         body = response.read(4 * 1024 * 1024 + 1)
         if len(body) > 4 * 1024 * 1024:
@@ -224,7 +224,7 @@ def article(title, identity, lang):
     matches = []
     for page in pages:
         name = page['title']
-        if name not in (title, title + ' (manga)') and not name.startswith(('Liste des chapitres de ', 'Liste des volumes de ')):
+        if name not in (title, title + ' (manga)', 'Liste des chapitres de ' + title, 'Liste des volumes de ' + title):
             if not any(canonical(x.get('*','').removesuffix(' (manga)')) == canonical(title)
                        for x in page.get('langlinks', [])):
                 continue
@@ -237,10 +237,12 @@ def article(title, identity, lang):
                    {'listedesvolumes','listedeschapitres','volumes','volumelist','chapterlist'}]
         if len(choices) != 1:
             continue
-        if name == title and name != linked and not any(canonical(sec['line']) == 'manga' for sec in sections):
+        if name == title and not any(canonical(sec['line']) == 'manga' for sec in sections):
             continue
         matches.append((page, choices[0]))
-    if len(matches) != 1:
+    if len(matches) > 1:
+        raise ValueError('Plusieurs œuvres sur Wikipédia : section manga exacte introuvable ou ambiguë.')
+    if not matches:
         return None
     page, section = matches[0]
     data = fetch({'action':'parse','pageid':page['pageid'],'section':section['index'],'prop':'text'}, lang)['parse']
@@ -262,7 +264,7 @@ def contents(manager, item, identity=None):
     preferred = i18n.language(manager.settings)
     for lang in (preferred, 'en' if preferred == 'fr' else 'fr'):
         result = localized_contents(manager, item, identity, lang)
-        if result[0]:
+        if result[0] or not result[2].startswith(('Liste Wikipédia absente', 'Wikipédia indisponible', 'Aucune table complète')):
             return result
     return result
 
@@ -321,6 +323,8 @@ def localized_contents(manager, item, identity, lang):
                 import volume_synopsis
                 matched_title, candidates = search_alternates(
                     volume_synopsis.aliases(manager, {'provider_id': identity_id}, [title]))
+            if len(candidates) > 1:
+                raise ValueError('Plusieurs œuvres sur Wikipédia : section manga exacte introuvable ou ambiguë.')
             if not candidates:
                 result = article(title, identity, lang)
                 if not result:
