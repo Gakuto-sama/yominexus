@@ -21,7 +21,8 @@ def chapter_title(raw):
 
 
 class Cache:
-    def __init__(self,database):
+    def __init__(self,database,settings=None):
+        self.settings=settings or {}
         self.database=database
 
     @contextmanager
@@ -37,7 +38,7 @@ def wiki_volume(settings,database,recipe):
         return {}, {}
     import wikipedia_contents
     try:
-        rows,reference,_=wikipedia_contents.contents(Cache(database),{'title':recipe.get('reading_series') or recipe['title']},{'mangadex':recipe.get('provider_id','')})
+        rows,reference,_=wikipedia_contents.contents(Cache(database,settings),{'title':recipe.get('reading_series') or recipe['title']},{'mangadex':recipe.get('provider_id','')})
         row=next((r for r in rows if number(r['volume'])==number(recipe['volume']) and {number(n) for n in r['chapters']}=={number(n) for n in recipe['chapters']}),{})
         return row,reference
     except (OSError,ValueError,KeyError,TypeError):
@@ -98,7 +99,7 @@ def presentation(text):
         lines=block.splitlines()
         if lines and lines[0] in ('Sommaire','Table of contents'):
             blocks.append('<p><strong>'+lines[0]+'</strong></p><ul>'+''.join('<li>'+escape(line)+'</li>' for line in lines[1:])+'</ul>')
-        elif block.startswith(('Source : https://en.wikipedia.org/wiki/','Source: https://en.wikipedia.org/wiki/')) and 'CC BY-SA 4.0' in block:
+        elif re.match(r'^Source ?:\shttps://(?:fr|en)\.wikipedia\.org/wiki/', block) and 'CC BY-SA 4.0' in block:
             english=block.startswith('Source: ')
             url=block.split(' — ',1)[0].removeprefix('Source : ').removeprefix('Source: ')
             blocks.append('<p><small><a href="'+escape(url,quote=True)+'">'+('Wikipedia' if english else 'Wikipédia')+'</a> · '+('contributors' if english else 'contributeurs')+' · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></small></p>')

@@ -1,4 +1,5 @@
 """Conservative Wikipedia chapter tables, cached locally; never approves assembly."""
+import i18n
 import json
 import re
 import time
@@ -7,7 +8,7 @@ import unicodedata
 from decimal import Decimal
 from html import unescape
 from html.parser import HTMLParser
-from urllib.parse import urlencode, quote
+from urllib.parse import urlencode, quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 LOCK = threading.Lock()
@@ -80,6 +81,10 @@ class Tables(HTMLParser):
                         else 'epilogue' if kind in ('epilogue','épilogue') else 'bonus')
                     self.row['extra_position'] = len(self.row['explicit'])
             match = re.match(r'^\s*(\d{1,4})\.\s*["“]', text)
+            if not match and self.row is not None and not self.ordered:
+                heading = ' '.join(' '.join(self.row['text']).split())
+                if re.match(r'^Liste des chapitres\s*:', heading, re.I):
+                    match = re.match(r'^(\d{1,4})\.\s+\S', text)
             if match and self.row is not None:
                 self.row['explicit'].append(int(match[1]))
                 self.list_number = int(match[1])
@@ -177,13 +182,14 @@ def manga_section(sections, titles):
     return matches[0] if matches else top_level[0] if len(top_level) == 1 else None
 
 
-def fetch(params):
-    url = 'https://en.wikipedia.org/w/api.php?' + urlencode({'format':'json', **params})
+def fetch(params, language='en'):
+    host = {'fr': 'fr.wikipedia.org', 'en': 'en.wikipedia.org'}[language]
+    url = 'https://' + host + '/w/api.php?' + urlencode({'format':'json', **params})
     req = Request(url, headers={'User-Agent':'YomiNexus/0.2 (personal manga library; chapter reference lookup)'})
     with urlopen(req, timeout=15) as response:
         # Refuse redirects away from Wikimedia's API.
         from urllib.parse import urlsplit
-        if urlsplit(response.url).hostname != 'en.wikipedia.org':
+        if urlsplit(response.url).hostname != host or urlsplit(response.url).scheme != 'https':
             raise ValueError('Redirection Wikipédia inattendue.')
         body = response.read(4 * 1024 * 1024 + 1)
         if len(body) > 4 * 1024 * 1024:
@@ -191,19 +197,92 @@ def fetch(params):
         return json.loads(body)
 
 
+def article_name(identity, language):
+    pages = set()
+    for link in identity.get('links', []):
+        url = urlsplit(link.get('url', ''))
+        if url.hostname == language + '.wikipedia.org' and url.path.startswith('/wiki/'):
+            pages.add(unquote(url.path[6:]).replace('_', ' '))
+    return next(iter(pages)) if len(pages) == 1 else ''
+
+
+def article(title, identity, lang):
+    # Only use exact manga pages or catalogue links confirmed by a translated title.
+    linked = article_name(identity, lang)
+    names = [title + ' (manga)', title]
+    if lang == 'fr':
+        names += ['Liste des chapitres de ' + title, 'Liste des volumes de ' + title]
+    if linked:
+        names.append(linked)
+    names = list(dict.fromkeys(n for n in names if not re.search(r'[|:#]', n)))
+    if not names:
+        return None
+    response = fetch({'action':'query', 'titles':'|'.join(names), 'prop':'langlinks',
+                      'lllang':'en' if lang == 'fr' else 'fr'}, lang)
+    pages = [p for p in response['query'].get('pages', {}).values()
+             if p.get('ns') == 0 and p.get('pageid') and p.get('title') in names]
+    matches = []
+    for page in pages:
+        name = page['title']
+        if name not in (title, title + ' (manga)', 'Liste des chapitres de ' + title, 'Liste des volumes de ' + title):
+            if not any(canonical(x.get('*','').removesuffix(' (manga)')) == canonical(title)
+                       for x in page.get('langlinks', [])):
+                continue
+        if name == title and name != linked and any(p['title'] == title + ' (manga)' for p in pages):
+            continue
+        params = {'action':'parse','pageid':page['pageid'],'prop':'sections'}
+        sections = fetch(params, lang)['parse']['sections']
+        manga_section(sections, [title])
+        choices = [sec for sec in sections if canonical(sec['line']) in
+                   {'listedesvolumes','listedeschapitres','volumes','volumelist','chapterlist'}]
+        if len(choices) != 1:
+            continue
+        if name == title and not any(canonical(sec['line']) == 'manga' for sec in sections):
+            continue
+        matches.append((page, choices[0]))
+    if len(matches) > 1:
+        raise ValueError('Plusieurs œuvres sur Wikipédia : section manga exacte introuvable ou ambiguë.')
+    if not matches:
+        return None
+    page, section = matches[0]
+    data = fetch({'action':'parse','pageid':page['pageid'],'section':section['index'],'prop':'text'}, lang)['parse']
+    if data['title'] != page['title'] or data['pageid'] != page['pageid']:
+        raise ValueError('La section Wikipédia appartient à une autre référence.')
+    rows = parse(data['text']['*'])
+    for row in rows:
+        row['summary_language'] = lang
+    url = 'https://' + lang + '.wikipedia.org/wiki/' + quote(data['title'].replace(' ','_'))
+    if section.get('anchor'):
+        url += '#' + quote(section['anchor'])
+    prefix = 'wikipedia:fr:' if lang == 'fr' else 'wikipedia:'
+    ref = dict(id=prefix+str(data['pageid']), name='Wikipédia', url=url, language=lang,
+               origin='chapter_table', matched_title=data['title'].removesuffix(' (manga)'))
+    return dict(rows=rows, reference=ref, detail='Sommaires Wikipédia récupérés ; édition et numérotation à valider.')
+
+
 def contents(manager, item, identity=None):
+    preferred = i18n.language(manager.settings)
+    for lang in (preferred, 'en' if preferred == 'fr' else 'fr'):
+        result = localized_contents(manager, item, identity, lang)
+        if result[0] or not result[2].startswith(('Liste Wikipédia absente', 'Wikipédia indisponible', 'Aucune table complète')):
+            return result
+    return result
+
+
+def localized_contents(manager, item, identity, lang):
     title = item['title']
     identity = identity or {}
     catalogue_titles = [name.strip() for name in [identity.get('title'), *(identity.get('alternate_titles') or [])]
                         if isinstance(name, str) and name.strip()]
     catalogue_titles = list(dict.fromkeys(catalogue_titles))[:8]
-    key = 'wikipedia-contents:' + canonical(title)
+    key = 'wikipedia-contents:' + lang + ':' + canonical(title)
+    linked = article_name(identity, lang)
     with LOCK:
         with manager.db() as db:
             saved = db.execute('SELECT payload FROM settings WHERE id=?',(key,)).fetchone()
         cached = json.loads(saved[0]) if saved else {}
         identity_id = identity.get('mangadex', '')
-        if (cached.get('version') == 11 and cached.get('identity_id', '') == identity_id
+        if (cached.get('version') == 12 and cached.get('linked') == linked and cached.get('identity_id', '') == identity_id
                 and cached.get('catalogue_titles') == catalogue_titles
                 and cached.get('checked', 0) > time.time() - (604800 if cached.get('rows') else 21600)):
             return cached.get('rows',[]), cached.get('reference',{}), cached.get('detail','')
@@ -219,7 +298,7 @@ def contents(manager, item, identity=None):
                     if hit['title'].startswith('List of ') and hit['title'].endswith((' chapters',' volumes'))
                     and canonical(re.sub(r'^List of | (?:chapters|volumes)$','',hit['title']))==canonical(name)))
             matched_title=title
-            candidates=search(title)
+            candidates=search(title) if lang == 'en' else []
             tried = {' '.join(title.casefold().split())}
 
             def search_alternates(names):
@@ -235,39 +314,47 @@ def contents(manager, item, identity=None):
                         return alias, matches
                 return title, []
 
-            if not candidates:
+            if lang == 'en' and not candidates:
                 # Komga's exact spelling can produce a different search result even when both titles normalize alike.
                 matched_title, candidates = search_alternates(catalogue_titles)
-            if not candidates and canonical(title) in WORK_ALIASES:
+            if lang == 'en' and not candidates and canonical(title) in WORK_ALIASES:
                 matched_title, candidates = search_alternates([WORK_ALIASES[canonical(title)]])
-            if not candidates and identity_id and len(tried) < 4:
+            if lang == 'en' and not candidates and identity_id and len(tried) < 4:
                 import volume_synopsis
                 matched_title, candidates = search_alternates(
                     volume_synopsis.aliases(manager, {'provider_id': identity_id}, [title]))
-            if len(candidates) != 1:
-                raise ValueError('Liste Wikipédia absente ou identité ambiguë pour cette série.')
-            params = {'action':'parse','page':candidates[0],'prop':'text|sections','redirects':1}
-            data = fetch(params)['parse']
-            if canonical(data['title']) != canonical(candidates[0]):
-                raise ValueError('La page Wikipédia redirige vers une autre référence.')
-            section = manga_section(data.get('sections', []), [title, matched_title, *catalogue_titles])
-            if section:
-                data = fetch({**params, 'prop':'text', 'section':section['index']})['parse']
+            if len(candidates) > 1:
+                raise ValueError('Plusieurs œuvres sur Wikipédia : section manga exacte introuvable ou ambiguë.')
+            if not candidates:
+                result = article(title, identity, lang)
+                if not result:
+                    raise ValueError('Liste Wikipédia absente ou identité ambiguë pour cette série.')
+            else:
+                if len(candidates) != 1:
+                    raise ValueError('Liste Wikipédia absente ou identité ambiguë pour cette série.')
+                params = {'action':'parse','page':candidates[0],'prop':'text|sections','redirects':1}
+                data = fetch(params)['parse']
                 if canonical(data['title']) != canonical(candidates[0]):
-                    raise ValueError('La section Wikipédia appartient à une autre référence.')
-            rows = parse(data['text']['*'])
-            url = 'https://en.wikipedia.org/wiki/' + quote(data['title'].replace(' ','_'))
-            if section and section.get('anchor'):
-                url += '#' + quote(section['anchor'])
-            reference = {'id':'wikipedia:'+str(data['pageid']), 'name':'Wikipédia', 'url':url, 'origin':'chapter_table','matched_title':matched_title}
-            result = {'rows':rows,'reference':reference,'detail':'Sommaires Wikipédia récupérés ; édition et numérotation à valider.'}
+                    raise ValueError('La page Wikipédia redirige vers une autre référence.')
+                section = manga_section(data.get('sections', []), [title, matched_title, *catalogue_titles])
+                if section:
+                    data = fetch({**params, 'prop':'text', 'section':section['index']})['parse']
+                    if canonical(data['title']) != canonical(candidates[0]):
+                        raise ValueError('La section Wikipédia appartient à une autre référence.')
+                rows = parse(data['text']['*'])
+                url = 'https://en.wikipedia.org/wiki/' + quote(data['title'].replace(' ','_'))
+                if section and section.get('anchor'):
+                    url += '#' + quote(section['anchor'])
+                reference = {'id':'wikipedia:'+str(data['pageid']), 'name':'Wikipédia', 'language':'en', 'url':url, 'origin':'chapter_table','matched_title':matched_title}
+                result = {'rows':rows,'reference':reference,'detail':'Sommaires Wikipédia récupérés ; édition et numérotation à valider.'}
         except (OSError, ValueError, KeyError, TypeError) as error:
-            if (cached.get('rows') and cached.get('version') == 11
+            if (cached.get('rows') and cached.get('version') == 12 and cached.get('linked') == linked
                     and cached.get('identity_id') == identity_id and cached.get('catalogue_titles') == catalogue_titles):
                 result = {'rows':cached['rows'],'reference':cached['reference'],'detail':'Wikipédia indisponible : sommaires précédemment enregistrés conservés.'}
             else:
                 result = {'rows':[],'reference':{},'detail':str(error) if isinstance(error,ValueError) else 'Wikipédia indisponible ; autres références conservées.'}
-        result['checked'], result['version'], result['identity_id'] = time.time(), 11, identity_id
+        result['checked'], result['version'], result['identity_id'] = time.time(), 12, identity_id
+        result['linked'] = linked
         result['catalogue_titles'] = catalogue_titles
         with manager.db() as db:
             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(key,json.dumps(result)))

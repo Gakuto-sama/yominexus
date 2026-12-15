@@ -12,8 +12,53 @@ def header(n):
 
 
 class WikipediaContentsTests(unittest.TestCase):
+    def english_fixture(self):
+        fixture = fixtures.AutomationPrototypeTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.manager.settings['ui_language'] = 'en'
+        return fixture
+
+    def test_language_switch_uses_distinct_tables_and_cache(self):
+        manager = self.english_fixture().manager
+        item = {'title':'Series'}
+        page = 'Series (manga)'
+        html = header(1) + '<tr><td>Liste des chapitres&nbsp;:<ul><li>1. Été</li><li>2. Hiver</li></ul></td></tr>'
+        responses = [
+            {'query':{'pages':{'1':{'title':page,'pageid':1,'ns':0}}}},
+            {'parse':{'sections':[dict(line='Liste des volumes',level='2',index='2')]}},
+            {'parse':{'title':page,'pageid':1,'text':{'*':html}}},
+            {'query':{'search':[{'title':'List of Series chapters'}]}},
+            {'parse':{'title':'List of Series chapters','pageid':1,'text':{'*':header(1)+'<tr><td><ol><li>Summer</li></ol></td></tr>'}}}]
+        with patch.object(wiki,'fetch',side_effect=responses) as fetch:
+            for lang in ('fr','en','fr'):
+                manager.settings['ui_language'] = lang
+                rows,ref,_ = wiki.contents(manager,item)
+                self.assertEqual(ref['language'],lang)
+                self.assertEqual(ref['id'],'wikipedia:fr:1' if lang == 'fr' else 'wikipedia:1')
+                self.assertEqual(rows[0]['chapter_titles']['1'],'Été' if lang == 'fr' else 'Summer')
+            self.assertEqual(fetch.call_count,5)
+
+    def test_fallback_only_when_preferred_source_unavailable(self):
+        manager = self.english_fixture().manager
+        for lang,other in [('fr','en'),('en','fr')]:
+            manager.settings['ui_language'] = lang
+            for error in ('Wikipédia indisponible', 'Table Wikipédia ambiguë'):
+                with patch.object(wiki,'localized_contents',side_effect=[([],{},error),([{}],{},'')]) as lookup:
+                    wiki.contents(manager,{'title':'Series'})
+                    order = [c.args[-1] for c in lookup.call_args_list]
+                    self.assertEqual(order,[lang,other] if 'indisponible' in error else [lang])
+
+    def test_no_unrelated_article_or_arbitrary_numbered_list(self):
+        page = {'title':'Other (manga)','ns':0,'pageid':1}
+        identity = {'links':[{'url':'https://en.wikipedia.org/wiki/Other_(manga)'}]}
+        with patch.object(wiki,'fetch',return_value={'query':{'pages':{'1':page}}}):
+            self.assertIsNone(wiki.article('Series',identity,'en'))
+        with self.assertRaises(ValueError):
+            wiki.parse(header(1)+'<tr><td><ul><li>1. Autre liste</li></ul></td></tr>')
+
     def test_baki_original_alias_and_zero_padded_volumes(self):
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         page = 'List of Baki the Grappler chapters'
         sections = [dict(level='2', line='<i>Baki the Grappler</i>', index='1'),
                     dict(level='2', line='<i>Baki</i>', index='2')]
@@ -29,7 +74,7 @@ class WikipediaContentsTests(unittest.TestCase):
         self.assertEqual([row['volume'] for row in rows], ['1', '2'])
 
     def test_selects_exact_manga_section_and_keeps_numbered_extras(self):
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         item = {'title':'Goblin Slayer'}
         page = 'List of Goblin Slayer volumes'
         sections = [dict(level='2', line='Light novels', index='1'),
@@ -61,7 +106,7 @@ class WikipediaContentsTests(unittest.TestCase):
                          [list(map(str, range(1, 6))), list(map(str, range(6, 12)))])
 
     def test_exact_komga_alias_is_usable_without_mangadex(self):
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         item={'title':'Titre local'}
         page='List of Official English Title chapters'
         payload=[{'query':{'search':[]}},{'query':{'search':[{'title':page},{'title':'List of Official English Title Spin-off chapters'}]}},
@@ -72,7 +117,7 @@ class WikipediaContentsTests(unittest.TestCase):
         self.assertEqual(ref['matched_title'],'Official English Title')
 
     def test_komga_catalogue_title_precedes_external_alias_lookup(self):
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         item={'title':'SPY x FAMILY'}
         page='List of Spy × Family chapters'
         payload=[{'query':{'search':[]}},{'query':{'search':[{'title':page}]}},
@@ -120,7 +165,7 @@ class WikipediaContentsTests(unittest.TestCase):
 
     def test_foreign_title_uses_only_aliases_of_identified_work(self):
         import volume_synopsis
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         title="L'Atelier des Sorciers";item={'title':title};page='List of Witch Hat Atelier chapters'
         payload=[{'query':{'search':[]}},{'query':{'search':[{'title':page},{'title':'List of Witch Hat Atelier Kitchen chapters'}]}},
                  {'parse':{'title':page,'pageid':4321,'text':{'*':header(1)+'<tr><td><ul><li>Chapters 1–5</li></ul></td></tr>'}}}]
@@ -134,7 +179,7 @@ class WikipediaContentsTests(unittest.TestCase):
 
     def test_no_alias_lookup_without_identified_work(self):
         import volume_synopsis
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         with patch.object(wiki,'fetch',return_value={'query':{'search':[]}}),patch.object(volume_synopsis,'aliases') as aliases:
             rows,_,_=wiki.contents(fixture.manager,{'title':'Unknown French name'})
         self.assertEqual(rows,[]);aliases.assert_not_called()
@@ -157,7 +202,7 @@ class WikipediaContentsTests(unittest.TestCase):
         self.assertEqual(len(wiki.parse(html)),2)
 
     def test_exact_identity_and_cache_avoid_repeated_calls(self):
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         title=fixture.item['title']; page='List of '+title+' chapters'
         payload=[{'query':{'search':[{'title':page}]}},{'parse':{'title':page,'pageid':123,'text':{'*':header(1)+'<tr><td><ol><li>A</li></ol></td></tr>'}}}]
         with patch.object(wiki,'fetch',side_effect=payload) as fetch:
@@ -168,7 +213,7 @@ class WikipediaContentsTests(unittest.TestCase):
         self.assertEqual(rows,again[0])
 
     def test_outage_preserves_previously_identified_contents(self):
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         manager,item=fixture.manager,fixture.item
         old=fixture.prepare()
         with patch.object(auto,'inventory',return_value=(fixture.sources,fixture.entries,fixture.chosen,[])),patch.object(auto,'external_contents',side_effect=OSError('offline')):
@@ -177,7 +222,7 @@ class WikipediaContentsTests(unittest.TestCase):
         self.assertIn('conservés',plan['detail'])
 
     def test_stored_manual_plan_is_recovered_without_auto_approval(self):
-        fixture=fixtures.AutomationPrototypeTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        fixture = self.english_fixture()
         manager,item=fixture.manager,fixture.item
         with manager.db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS volume_plans(series TEXT,volume TEXT,chapters TEXT,references_text TEXT)')
