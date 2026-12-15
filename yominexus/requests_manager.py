@@ -1238,7 +1238,7 @@ class Manager:
         return imported
 
     def title_imported_volumes(self, row, volumes, provenance=None):
-        from tome_jobs import jellyfin_item, jellyfin_volume_term, set_jellyfin_volume_title
+        from tome_jobs import jellyfin_item, jellyfin_volume_term, set_jellyfin_volume_title, reading_sort
 
         cfg = self.settings['assembly']
         jellyfin = self.settings['jellyfin']
@@ -1282,7 +1282,13 @@ class Manager:
             book = jellyfin_item(jellyfin, self.request, found[path]['Id'])
             if book.get('Path') != path:
                 return False
-            changed = set_jellyfin_volume_title(book, display, f'{term} {number}')
+            label = f'{term} {number}'
+            changed = set_jellyfin_volume_title(book, display, label)
+            # Native volumes bypass the assembly queue and its reading-order sync.
+            if (book.get('Name') == display + ' · ' + label and not book.get('LockData')
+                    and not book.get('ForcedSortName') and 'SortName' not in (book.get('LockedFields') or [])):
+                book['ForcedSortName'] = reading_sort(number, label, True)
+                changed = True
             chapter_id = (provenance or {}).get(Path(path).name)
             if chapter_id is not None:
                 changed |= attach_native_ids(book, row, chapter_id)

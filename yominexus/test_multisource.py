@@ -131,6 +131,16 @@ class MultiSourceTests(unittest.TestCase):
             self.assertTrue(manager.title_imported_volumes(item, {'Volume 1.cbz': 1}))
             self.assertEqual(request.call_args.args[1], 'Items/target')
             self.assertEqual(request.call_args.args[2]['Name'], item['title'] + ' · Tome 1')
+            self.assertEqual(request.call_args.args[2]['ForcedSortName'], tome_jobs.reading_sort(1, 'Tome 1', True))
+        existing = dict(book, Name=item['title'] + ' · Tome 1', LockedFields=['Name'])
+        for overrides in ({}, {'ForcedSortName': 'Custom'}, {'LockedFields': ['Name', 'SortName']}, {'LockData': True}):
+            with patch.object(manager, 'request', side_effect=[*responses, None]) as request, \
+                    patch.object(tome_jobs, 'jellyfin_item', return_value=dict(existing, **overrides)), \
+                    patch.object(tome_jobs, 'jellyfin_volume_term', return_value='Tome'):
+                self.assertTrue(manager.title_imported_volumes(item, {'Volume 1.cbz': 1}))
+                self.assertEqual(request.call_count, 2 if overrides else 3)
+                if not overrides:
+                    self.assertLess(request.call_args.args[2]['ForcedSortName'], tome_jobs.reading_sort(374, 'Chapitre 374'))
         with patch.object(manager, 'request', side_effect=responses) as request, \
                 patch.object(tome_jobs, 'jellyfin_item', return_value=dict(book, LockedFields=['Name'])), \
                 patch.object(tome_jobs, 'jellyfin_volume_term', return_value='Tome'):
