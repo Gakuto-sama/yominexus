@@ -908,12 +908,12 @@ def jellyfin_books_at_path(jellyfin, library, expected, request):
             return []
 
 
-def _tick(settings, database, graph, request, upload_image):
+def _tick(settings, database, graph, request, upload_image, *, request_id=None):
     initialize(database)
     if not settings.get('assembly', {}).get('enabled'):
         return
     with closing(database()) as db, db:
-        row = db.execute("SELECT id,recipe,state,result FROM mm_tome_jobs WHERE state NOT IN ('done','error') ORDER BY updated,id LIMIT 1").fetchone()
+        row = db.execute("SELECT id,recipe,state,result FROM mm_tome_jobs WHERE state NOT IN ('done','error') AND (? IS NULL OR request_id=?) ORDER BY updated,id LIMIT 1", (request_id,request_id)).fetchone()
     if not row:
         return
     job,raw,state,raw_result = row

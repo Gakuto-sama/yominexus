@@ -213,6 +213,23 @@ def registered_chapters(database, item):
                 if native_volume_number(row['file']) is None]
 
 
+def registered_scan_folder(root, row, records):
+    """Resolve a renamed folder only with a live link from this provider."""
+    folder = downloaded_series_folder(root, row['source_name'], row['title'] + ' Scan VF')
+    reading = Path(os.environ.get('MANGA_ASSEMBLY_OUTPUT','/assembled')).resolve()
+    for r in records:
+        if (r['manga_id'] != row['manga_id'] or r['retired'] or r['source'] != row['source_name']
+                or r['folder'] != str(folder.relative_to(root))):
+            continue
+        source = folder / r['file']
+        link = reading / r['series'] / r['link_name']
+        if (source.resolve().parent == folder and link.resolve().is_relative_to(reading)
+                and not source.is_symlink() and not link.is_symlink()
+                and source.is_file() and link.is_file() and link.samefile(source)):
+            return folder
+    raise ValueError(_l('Dossier fournisseur absent ou ambigu.'))
+
+
 def verified_volume_units(database, item):
     """Explicit mappings confirmed against the original archive and its edition."""
     with closing(database()) as db:
@@ -278,13 +295,26 @@ def chapter_availability(database, item, coverage, catalogue):
             except (OSError, ValueError):
                 continue
             local.add(Decimal(unit['number']))
+    if item.get('server') and item.get('manga_id') and any(not c.get('isDownloaded') for c in catalogue):
+        root, reading = chapter_retirement.roots()
+        for r in registered_chapters(database, item):
+            if r['manga_id'] == item['manga_id'] or r['retired']:
+                continue
+            try:
+                source = chapter_retirement.inside(root, Path(r['folder']) / r['file'])
+                link = chapter_retirement.inside(reading, Path(r['series']) / r['link_name'])
+                if source.is_file() and link.samefile(source):
+                    local.add(Decimal(r['number']))
+            except (OSError, ValueError):
+                continue
     available = {}
     for chapter in catalogue:
         status, _ = chapter_state(coverage, chapter)
         if status == 'missing':
             downloaded = catalogue_number(chapter) in local
         else:
-            downloaded = status != 'unknown' and (chapter.get('isDownloaded') or status == 'available')
+            downloaded = status != 'unknown' and (chapter.get('isDownloaded') or status == 'available'
+                                                   or catalogue_number(chapter) in local)
         available[chapter['id']] = bool(downloaded)
     return available
 
@@ -1122,11 +1152,17 @@ class Manager:
 
     def publish_manga(self, row, sources, reading, provenance=None):
         title, provider = row['title'], row['source_name']
-        folder = downloaded_series_folder(sources, provider, title)
+        try:
+            folder = downloaded_series_folder(sources, provider, title)
+        except ValueError:
+            folder = registered_scan_folder(sources, row, registered_chapters(self.database, row))
         selected = set(json.loads(row['scope']))
         catalogue = self.local_chapters(row['manga_id'])
         chapters = {c['id']: c for c in catalogue if c['id'] in selected and c.get('isDownloaded') is True}
         if not chapters:
+            available = chapter_availability(self.database, row, chapter_coverage(self.database, row), catalogue)
+            if selected and all(available.get(cid) for cid in selected):
+                return {}
             raise ValueError(_l('Publication : aucun chapitre sélectionné téléchargé dans Suwayomi.'))
         files = chapter_archive_index(folder)
         by_url, _ = files

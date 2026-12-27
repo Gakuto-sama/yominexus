@@ -264,6 +264,12 @@ def contents(manager, item, identity=None):
     preferred = i18n.language(manager.settings)
     for lang in (preferred, 'en' if preferred == 'fr' else 'fr'):
         result = localized_contents(manager, item, identity, lang)
+        if (lang == 'fr' and result[2].startswith('Plusieurs œuvres sur Wikipédia')
+                and (identity or {}).get('mangadex') == 'a77742b1-befd-49a4-bff5-1ad4e6b0ef7b'
+                and canonical(item['title']) == canonical('Chainsaw Man')):
+            alternate = localized_contents(manager, item, identity, 'en')
+            if alternate[1].get('id') == 'wikipedia:72111079' and alternate[1].get('origin') == 'chapter_table':
+                return alternate
         if result[0] or not result[2].startswith(('Liste Wikipédia absente', 'Wikipédia indisponible', 'Aucune table complète')):
             return result
     return result

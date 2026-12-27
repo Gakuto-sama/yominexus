@@ -157,9 +157,11 @@ def inventory(manager, item):
                            and r['edition'] == row['edition'] and r['language'] == row['language']
                            and r['title'] != row['title']
                            and re.sub(r'\s+scan\s+vf$', '', r['title'], flags=re.I) == row['title']}
-                if len(aliases) != 1:
-                    raise
-                folder = downloaded_series_folder(root, row['source_name'], aliases.pop())
+                if len(aliases) == 1:
+                    folder = downloaded_series_folder(root, row['source_name'], aliases.pop())
+                else:
+                    from requests_manager import registered_scan_folder
+                    folder = registered_scan_folder(root, row, canonical.values())
             source['folder'] = str(folder.relative_to(root))
             index = chapter_archive_index(folder)
         except ValueError:

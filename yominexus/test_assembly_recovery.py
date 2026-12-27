@@ -99,3 +99,40 @@ class Recovery(unittest.TestCase):
         self.assertEqual(rows[0]['chapters'], ['33'])
         self.assertEqual(rows[1]['chapters'], ['34','35'])
         self.assertEqual(rows[1]['conflicts'], [])
+
+    def test_complement_must_match_published_link(self):
+        import requests_manager as rm
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / 'Provider (FR)' / 'Series Scan VF'
+            source.mkdir(parents=True)
+            reading = root / 'Series'
+            reading.mkdir()
+            file = source / 'Chapitre 195.cbz'
+            file.write_bytes(b'archive')
+            link = reading / file.name
+            link.hardlink_to(file)
+            record = dict(series='Series', manga_id=2, source='Provider', retired=0,
+                          number='195', folder=str(source.relative_to(root)), file=file.name, link_name=link.name)
+            item = dict(manga_id=1, server='test', title='Series', source_name='Provider')
+            catalogue = [dict(id=10, chapterNumber=195, isDownloaded=False)]
+            with patch('requests_manager.registered_chapters', return_value=[record]), patch('chapter_retirement.roots', return_value=(root,root)), patch.dict('os.environ', MANGA_ASSEMBLY_OUTPUT=str(root)):
+                self.assertTrue(rm.chapter_availability(None,item,{},catalogue)[10])
+                self.assertEqual(rm.registered_scan_folder(root,dict(item,manga_id=2),[record]), source)
+                link.unlink()
+                link.write_bytes(b'other archive')
+                self.assertFalse(rm.chapter_availability(None,item,{},catalogue)[10])
+                with self.assertRaises(ValueError):
+                    rm.registered_scan_folder(root,dict(item,manga_id=2),[record])
+
+    def test_ambiguous_article_requires_verified_chapter_list(self):
+        import wikipedia_contents as wiki
+        from unittest.mock import Mock, patch
+        manager = Mock(settings=dict(ui_language='fr'))
+        item = dict(title='Chainsaw Man')
+        identity = dict(mangadex='a77742b1-befd-49a4-bff5-1ad4e6b0ef7b')
+        for page in ('wikipedia:72111079','wikipedia:other'):
+            result = ([{}],dict(id=page,origin='chapter_table'),'')
+            with patch.object(wiki,'localized_contents',side_effect=[([],{},'Plusieurs œuvres sur Wikipédia'),result]):
+                self.assertEqual(bool(wiki.contents(manager,item,identity)[0]),page=='wikipedia:72111079')
