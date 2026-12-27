@@ -200,6 +200,10 @@ def inventory(manager, item):
         preferred = [e for e in available if record and e['manga_id'] == record['manga_id'] and e['chapter_id'] == record['chapter_id']]
         if preferred:
             chosen[n] = preferred[0]
+            unit = chosen[n]['unit']
+            if (record.get('link_name') and record['link_name'] != unit['file']
+                    and record.get('file') == unit['file'] and record.get('folder') == unit['folder']):
+                unit['link_name'] = record['link_name']
         elif len(available) == 1:
             chosen[n] = available[0]
         elif available:

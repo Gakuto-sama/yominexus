@@ -166,6 +166,10 @@ def inputs(recipe, settings, graph, database=None):
                     recovered = renamed_archive(root, title, unit, reading, number)
                     if recovered:
                         raw_path, unit_folder, path = recovered, recovered.parent, recovered.resolve()
+                        unit = dict(unit, file=recovered.name, folder=str(unit_folder.relative_to(root)),
+                                    link_name=records[0]['link_name'])
+                        recipe['source_units'] = [unit if Decimal(str(u['number'])) == Decimal(str(number))
+                                                  else u for u in recipe['source_units']]
         if raw_path.is_symlink() or not unit_folder.resolve().is_relative_to(root) or not path.is_relative_to(unit_folder.resolve()) or not path.is_file():
             raise ValueError(_l('Archive importée introuvable : ') + str(number))
         if time.time() - path.stat().st_mtime < 600:
@@ -933,6 +937,11 @@ def _tick(settings, database, graph, request, upload_image, *, request_id=None):
             raise ValueError(_l('Sortie hors du dossier autorisé.'))
         if state == 'queued':
             files,ids = inputs(recipe,settings,graph,database)
+            if recipe != json.loads(raw):
+                with closing(database()) as db, db:
+                    if db.execute("UPDATE mm_tome_jobs SET recipe=? WHERE id=? AND recipe=? AND state='queued'",
+                                  (json.dumps(recipe),job,raw)).rowcount != 1:
+                        return
             if output.exists():
                 raise ValueError(_l('Une archive existe déjà sans journal confirmé. Aucun écrasement.'))
             output.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
