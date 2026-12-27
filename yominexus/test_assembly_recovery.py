@@ -64,3 +64,12 @@ class Recovery(unittest.TestCase):
             self.assertEqual(resolve(), 'old')
             identity['source_mangadex'] = 'old'
             self.assertEqual(resolve(), 'old')
+
+    def test_one_borderline_book_requires_manual_confirmation(self):
+        from requests_manager import automatic_run, manual_native_proposal
+        counts = [(n, 115 if n == 13 else 175) for n in range(1, 15)]
+        self.assertIsNone(manual_native_proposal(counts))
+        self.assertFalse(automatic_run(counts, []))
+        self.assertTrue(manual_native_proposal(counts[:-1])['uncertain'])
+        counts[12] = (13, 30)
+        self.assertTrue(manual_native_proposal(counts)['uncertain'])

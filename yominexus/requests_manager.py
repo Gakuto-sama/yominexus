@@ -326,8 +326,20 @@ def mixed_units(units):
                 token=hashlib.sha256(json.dumps(sorted(units)).encode()).hexdigest())
 
 
+def manual_native_proposal(counts):
+    """Allow explicit cover verification for one borderline book inside a run."""
+    ordered = sorted(counts)
+    short = [n for n, pages in ordered if pages < LONG_UNIT_PAGES]
+    if (len(ordered) >= 5 and len(short) == 1 and 1 < short[0] < len(ordered)
+            and [n for n, _ in ordered] == list(range(1, len(ordered)+1))
+            and min(p for _, p in ordered) >= LONG_UNIT_PAGES * 0.9
+            and max(p for _, p in ordered) <= 2 * min(p for _, p in ordered)):
+        return None
+    return mixed_units(counts)
+
+
 def native_preview(database, row):
-    return mixed_units(registered_counts(database, row) or [])
+    return manual_native_proposal(registered_counts(database, row) or [])
 
 
 @lru_cache(maxsize=4096)
@@ -1439,7 +1451,7 @@ class Manager:
             counts.append((volume,estimate))
         if len(records) != len(selected):
             raise ValueError(_l('Tous les fichiers de la demande doivent être téléchargés et vérifiables.'))
-        proposal = mixed_units(counts)
+        proposal = mixed_units(counts) if automatic or recovered else manual_native_proposal(counts)
         token = (metadata or {}).get('mixed_token')
         if proposal and proposal.get('uncertain'):
             raise ValueError(_l('Tailles hétérogènes. Vérifiez les fichiers avant tout import groupé.'))
