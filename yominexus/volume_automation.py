@@ -580,6 +580,25 @@ def source_ready(row):
                 and len(row['units']) == len(row['chapters'])
                 and not any(row.get(k) for k in ('missing', 'conflicts', 'unit_review', 'gaps',
                                                  'bonus_unidentified', 'provider_hint_differences')))
+def coarse_provider_groups(source, rows, reference, chosen):
+    """Recognize season-like groups only against a complete, closed catalogue."""
+    if (reference.get('name') != 'MangaDex' or reference.get('origin') not in ('titles', 'catalogue')
+            or not source or len(rows) < 3 * len(source) or len({e.get('manga_id') for e in chosen.values()}) != 1
+            or any(r.get('conflicts') or r.get('gaps') for r in source + rows)
+            or any(r.get('origin') != 'reference' or r.get('reference', reference) != reference for r in rows)):
+        return False
+    ordered = sorted(rows, key=lambda r: number(r['volume']))
+    if not ordered[-1].get('final_confirmed'):
+        return False
+    def core(groups):
+        return [number(n) for r in groups for n in r['chapters'] if not number(n) % 1]
+    chapters = core(ordered)
+    return bool(chapters and chapters == list(range(1, len(chapters)+1))
+                and chapters == core(sorted(source, key=lambda r: number(r['volume'])))
+                and all(str(i) in chosen for i in range(1, len(chapters)+1))
+                and all(r['volume'] == str(i) for i, r in enumerate(ordered, 1)))
+
+
 def prepare(manager, item, force=False):
     cached = read(manager, item)
     policy = bool(manager.settings.get('assembly', {}).get('wikipedia'))
@@ -677,6 +696,9 @@ def prepare(manager, item, force=False):
     if plan['reference'].get('rejected_id') and plan['reference'].get('id'):
         warnings.append(_l('Lien Komga incompatible. Autre sommaire MangaDex utilisé sans modifier Komga.'))
     mark_final_volume(manager, plan['reference'], rows, chosen)
+    coarse = coarse_provider_groups(plan['source_rows'], rows, plan['reference'], chosen)
+    if coarse:
+        warnings.append(_l('Groupes fournisseur écartés au profit du découpage complet de MangaDex.'))
     plan['reference_rows'] = [dict(row) for row in rows if row.get('origin') == 'reference']
     # Keep previously identified contents if a refresh becomes sparse or unavailable.
     # A disabled Wikipedia source is respected even when a cached plan exists.
@@ -785,6 +807,8 @@ def prepare(manager, item, force=False):
             if not entry:
                 continue
             hint_difference = entry.get('hint') and entry['hint'] != row['volume']
+            if coarse and row['origin'] == 'reference':
+                hint_difference = False
             volume_difference = entry.get('volume_conflict')
             if authoritative and (hint_difference or volume_difference):
                 row['provider_hint_differences'].append(n)
@@ -807,7 +831,7 @@ def prepare(manager, item, force=False):
                         and set(r['chapters']) != set(row['chapters'])]
         row['content_alternatives'] = [dict(source=_l('Numérotation fournisseur'), chapters=r['chapters']) for r in alternatives]
         row['unit_review'] = chapter_unit_review(row['units'])
-        if alternatives and not row['approved']:
+        if alternatives and not row['approved'] and not coarse:
             row['conflicts'].append(_l('Sommaires différents entre fournisseur et référence ; édition à vérifier.'))
         if row['origin'] == 'source':
             row['auto_ready'] = source_ready(row)
@@ -877,6 +901,34 @@ def accepts_unconfirmed_edition(settings, plan, row):
                 and not row.get('missing') and len(row.get('units',[])) == len(row['chapters']))
 
 
+def cover_provider(manager, item, identity):
+    """Recover a bad catalogue link only with a unique, independent AniList match."""
+    current = identity.get('mangadex') or ''
+    ids = {m[1] for link in identity.get('links', [])
+           if (m := re.fullmatch(r'https://anilist\.co/manga/(\d+)(?:/[^/]*)?/?', link.get('url') or ''))}
+    if (not current or len(ids) != 1 or identity.get('source_mangadex') or item.get('edition')
+            or work_identity.split_edition(item['title'])[1]):
+        return current
+    try:
+        if work_identity.matches_mangadex_title(manager.request, current, item['title']):
+            return current
+        service = {'url': 'https://api.mangadex.org', 'mode': 'none'}
+        query = item['title'].strip('[]【】 ')
+        data = manager.request(service, 'manga?' + urlencode(dict(title=query, limit=100)), timeout=8)
+        if data.get('total') != len(data['data']):
+            return current
+        matches = [m['id'] for m in data['data'] if m.get('type') == 'manga'
+                   and str((m['attributes'].get('links') or {}).get('al')) in ids
+                   and work_identity.compatible_variant(m['attributes'], item['title'])
+                   and any(work_identity.title_key(t) == work_identity.title_key(query)
+                           for t in m['attributes']['title'].values())]
+        if len(matches) == 1 and work_identity.matches_mangadex_title(manager.request, matches[0], item['title']):
+            return matches[0]
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return current
+
+
 def process(settings, manager, item, graph, *, queue_snapshot=None):
     plan = prepare(manager, item)
     sources = plan.get('sources', [])
@@ -893,6 +945,7 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
     existing = {label(r['volume']) for _, r, _, _ in jobs}
     existing.update(map(str, native_volumes(manager.database, item)))
     submitted, waiting = 0, []
+    artwork_provider = None
     checked_live_queue = queue_snapshot is None
     for row in plan.get('volumes', []):
         previous = [job for job in jobs if label(job[1]['volume']) == row['volume']]
@@ -922,6 +975,10 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
             checked_live_queue = True
         reference = row.get('reference',plan.get('reference',{}))
         recipe = dict(title=series_target(manager.database, item), reading_series=series_target(manager.database, item), source=' · '.join(row['providers']), manga_id=units[0]['manga_id'], server=manager.server, folder=units[0]['folder'], volume=row['volume'], chapters=row['chapters'], source_units=units, edition=item['edition'] or _l('Français'), sources=[reference.get('url') or _l('Numérotation de tomes des fournisseurs Suwayomi')], provider_id=plan.get('catalog_identity', {}).get('mangadex') or '' if reference.get('name') != 'MangaDex' else reference['id'], approved_in_ui=True, missing_chapters=[], automation_prototype=True, plan_fingerprint=row['fingerprint'], approval_basis='manual' if approved else 'unconfirmed_edition_policy' if policy_accepted else 'verified_reference' if row['origin'] == 'reference' else 'source_numbering', edition_confirmed=bool(approved))
+        if reference.get('name') != 'MangaDex' and recipe['provider_id']:
+            if artwork_provider is None:
+                artwork_provider = cover_provider(manager, item, plan['catalog_identity'])
+            recipe['provider_id'] = artwork_provider
         recipe['approved_in_ui'] = bool(approved)
         omitted = row.get('omitted_fractions') or reference.get('omitted_fractions')
         if row.get('included_extras'):
@@ -1027,7 +1084,16 @@ def panel(manager, item, csrf, show_volumes=True):
                      + _l('Plusieurs chapitres consécutifs ont des subdivisions décimales. Vérifiez que le récit est complet. Cet avertissement ne bloque pas l’assemblage.')
                      + '</p>')
         body += '<div class="mm-auto-volumes">'
+        published = {label(recipe['volume']): recipe for _, recipe, state, result in
+                     tome_jobs.series_jobs(manager.settings, manager.database, item['id'])
+                     if state == 'done' and not recipe.get('missing_chapters')
+                     and result.get('jellyfin_item') and recipe.get('chapters')
+                     and [c['label'] for c in result.get('chapters', [])] == recipe['chapters']} if show_volumes else {}
         for row in (display_volumes(plan.get('volumes', [])) if show_volumes else []):
+            saved = published.get(row['volume'])
+            if saved and saved['chapters'] == row.get('chapters') and not row.get('conflicts'):
+                body += '<p><strong>' + _l('Tome ') + esc(row['volume']) + '</strong> · ' + _l('Disponible dans Jellyfin') + ' · ' + esc(chapter_ranges(saved['chapters'])) + '</p>'
+                continue
             if row.get('unknown_contents'):
                 body += unknown_volume(item, row['volume'], plan.get('reference',{}).get('id',''), csrf)
                 continue
