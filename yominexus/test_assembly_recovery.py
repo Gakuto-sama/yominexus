@@ -136,3 +136,18 @@ class Recovery(unittest.TestCase):
             result = ([{}],dict(id=page,origin='chapter_table'),'')
             with patch.object(wiki,'localized_contents',side_effect=[([],{},'Plusieurs œuvres sur Wikipédia'),result]):
                 self.assertEqual(bool(wiki.contents(manager,item,identity)[0]),page=='wikipedia:72111079')
+
+    def test_worker_row_with_only_a_covered_complement(self):
+        import sqlite3
+        from unittest.mock import Mock, patch
+        import requests_manager as rm
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        row = db.execute("SELECT 1 id, 'test' server, 'Series' title, 'Provider' source_name, 42 manga_id, '[9]' scope").fetchone()
+        manager = Mock()
+        manager.local_chapters.return_value = [dict(id=9, chapterNumber=195, isDownloaded=False)]
+        with tempfile.TemporaryDirectory() as tmp, patch('requests_manager.chapter_retirement.coverage', return_value={195:('available',None)}), patch('requests_manager.series_target',return_value='Series'), patch('requests_manager.registered_chapters', return_value=[]):
+            root = Path(tmp).resolve()
+            (root / 'Provider' / 'Series').mkdir(parents=True)
+            self.assertEqual(rm.Manager.publish_manga(manager,row,root,root),{})

@@ -1151,6 +1151,7 @@ class Manager:
                 os.link(source, target, follow_symlinks=False)
 
     def publish_manga(self, row, sources, reading, provenance=None):
+        row = dict(row)
         title, provider = row['title'], row['source_name']
         try:
             folder = downloaded_series_folder(sources, provider, title)
