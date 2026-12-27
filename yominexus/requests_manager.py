@@ -174,6 +174,21 @@ def series_target(database, item):
     return reading_series_name(item['title'])
 
 
+def renamed_series_target(db, server, manga_id, info, edition):
+    """Keep the original shelf only for an unambiguous rename on the same source."""
+    rows = db.execute("""SELECT r.title,t.series FROM mm_requests r
+        LEFT JOIN mm_series_targets t ON t.request_id=r.id
+        WHERE r.server=? AND r.manga_id=? AND r.source_id=? AND r.language=?
+        AND r.edition=? AND r.kind='manga' AND r.state='downloaded'
+        AND r.approval IN ('manual','automatic')""",
+        (server,manga_id,info['sourceId'],info['language'],edition))
+    targets = {target or reading_series_name(title) for title, target in rows}
+    if len(targets) == 1:
+        target = targets.pop()
+        if re.sub(r'\s+scan\s+vf$', '', info['title'], flags=re.I).casefold() == target.casefold():
+            return target
+
+
 def related_series_requests(database, item):
     """Approved requests sharing an explicit reading destination on this server."""
     target = series_target(database, item)
@@ -790,6 +805,10 @@ class Manager:
                 self.event(db, group, account["Id"], "created" if fresh else "joined")
             if kind == 'complement':
                 db.execute('INSERT OR IGNORE INTO mm_series_targets(request_id,series) VALUES(?,?)', (group,target_series))
+            elif fresh and kind == 'manga':
+                previous = renamed_series_target(db, self.server, manga_id, info, edition)
+                if previous and previous != target_series:
+                    db.execute('INSERT OR IGNORE INTO mm_series_targets VALUES(?,?)', (group,previous))
         if fresh:
             with LOCK:
                 item = self.accessible(group, account)

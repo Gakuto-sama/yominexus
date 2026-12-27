@@ -73,3 +73,29 @@ class Recovery(unittest.TestCase):
         self.assertTrue(manual_native_proposal(counts[:-1])['uncertain'])
         counts[12] = (13, 30)
         self.assertTrue(manual_native_proposal(counts)['uncertain'])
+
+    def test_renamed_source_keeps_unique_destination_only(self):
+        import sqlite3
+        from requests_manager import renamed_series_target
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE mm_requests(id,title,server,manga_id,source_id,language,edition,kind,state,approval)')
+        db.execute('CREATE TABLE mm_series_targets(request_id,series)')
+        db.execute("INSERT INTO mm_requests VALUES(1,'Series','s',42,'p','fr','','manga','downloaded','manual')")
+        info = dict(title='Series Scan VF', sourceId='p', language='fr')
+        self.assertEqual(renamed_series_target(db,'s',42,info,''), 'Series')
+        self.assertIsNone(renamed_series_target(db,'s',43,info,''))
+        self.assertIsNone(renamed_series_target(db,'s',42,info,'deluxe'))
+        db.execute("INSERT INTO mm_requests VALUES(2,'Other','s',42,'p','fr','','manga','downloaded','manual')")
+        self.assertIsNone(renamed_series_target(db,'s',42,info,''))
+
+    def test_duplicate_chapter_assignment_scoped_to_exact_catalogue(self):
+        from volume_automation import correct_catalogue_membership
+        rows = [dict(volume='8', chapters=['33','34'], conflicts=['34']),
+                dict(volume='9', chapters=['34','35'], conflicts=['34'])]
+        correct_catalogue_membership('other', rows)
+        self.assertEqual(rows[0]['conflicts'], ['34'])
+        correct_catalogue_membership('b5b21ca1-bba5-4b9a-8cd1-6248f731650b', rows)
+        self.assertEqual(rows[0]['chapters'], ['33'])
+        self.assertEqual(rows[1]['chapters'], ['34','35'])
+        self.assertEqual(rows[1]['conflicts'], [])

@@ -139,7 +139,8 @@ def inventory(manager, item):
     root = Path(os.environ.get('MANGA_ASSEMBLY_SOURCES', '/sources')).resolve()
     canonical = {label(r['number']): r for r in registered_chapters(manager.database, item)}
     seen = set()
-    for row in related_series_requests(manager.database, item):
+    related = related_series_requests(manager.database, item)
+    for row in related:
         if row['approval'] not in {'manual', 'automatic'} or row['state'] in {'rejected', 'withdrawn'} or row['manga_id'] in seen:
             continue
         seen.add(row['manga_id'])
@@ -148,7 +149,17 @@ def inventory(manager, item):
                       language=row['language'], edition=row['edition'], present=sum(bool(c['isDownloaded']) for c in chapters), known=len(chapters))
         sources.append(source)
         try:
-            folder = downloaded_series_folder(root, row['source_name'], row['title'])
+            try:
+                folder = downloaded_series_folder(root, row['source_name'], row['title'])
+            except ValueError:
+                aliases = {r['title'] for r in related if r['manga_id'] == row['manga_id']
+                           and r.get('source_id') == row.get('source_id')
+                           and r['edition'] == row['edition'] and r['language'] == row['language']
+                           and r['title'] != row['title']
+                           and re.sub(r'\s+scan\s+vf$', '', r['title'], flags=re.I) == row['title']}
+                if len(aliases) != 1:
+                    raise
+                folder = downloaded_series_folder(root, row['source_name'], aliases.pop())
             source['folder'] = str(folder.relative_to(root))
             index = chapter_archive_index(folder)
         except ValueError:
@@ -446,6 +457,23 @@ def external_contents(manager, item, identity=None):
 
 
 def correct_catalogue_membership(provider, rows):
+    if provider == 'b5b21ca1-bba5-4b9a-8cd1-6248f731650b':
+        # Cross-language aggregate duplicates. Only resolve the observed memberships.
+        source = 'https://api.mangadex.org/manga/' + provider + '/aggregate?translatedLanguage[]=en'
+        for chapter, owner, volumes in [('34','9',{'8','9'}), ('51','13',{'13','14'}),
+                ('52','13',{'13','14'}), ('113','27',{'26','27'}), ('114','27',{'26','27'}),
+                ('118','28',{'27','28'}), ('121','29',{'27','28','29'}), ('122','29',{'28','29'})]:
+            affected = [r for r in rows if chapter in r['chapters']]
+            if len(affected) != len(volumes) or {r['volume'] for r in affected} != volumes:
+                continue
+            if not all(chapter in r['conflicts'] and len(r['chapters']) > 1 for r in affected):
+                continue
+            for r in affected:
+                if r['volume'] != owner:
+                    r['chapters'].remove(chapter)
+                r['conflicts'].remove(chapter)
+                r['membership_correction'] = source
+        return
     # https://reincarnated-as-the-7th-prince.fandom.com/wiki/Manga_Chapter_023
     # Only repair the documented isolated misassignment in this exact edition.
     if provider != 'b5c415a8-2af4-44cd-8b2e-edb23800e2c8':
@@ -670,7 +698,12 @@ def prepare(manager, item, force=False):
         if not external:
             wiki_detail = detail
             try:
-                external, reference, detail = external_contents(manager, item, identity)
+                lookup = item
+                if re.search(r'\s+scan\s+vf$', item['title'], re.I):
+                    base = re.sub(r'\s+scan\s+vf$', '', item['title'], flags=re.I)
+                    if series_target(manager.database, item) == base:
+                        lookup = dict(item, title=base)
+                external, reference, detail = external_contents(manager, lookup, identity)
             except (OSError, ValueError, KeyError, TypeError):
                 detail = _l('Références externes indisponibles.')
             if not external and saved_rows:
