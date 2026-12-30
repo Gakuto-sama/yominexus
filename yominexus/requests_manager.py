@@ -2,6 +2,8 @@
 from i18n import literal as _l
 from functools import lru_cache
 import hashlib
+from yn_runtime.native_rules import (LONG_UNIT_PAGES, mixed_units, manual_native_proposal,
+                                     automatic_run, explicit_native_proposal)
 import json
 import os
 import re
@@ -319,7 +321,7 @@ def chapter_availability(database, item, coverage, catalogue):
     return available
 
 
-LONG_UNIT_PAGES = 120
+
 
 
 def page_ratio(archive, pages, index):
@@ -353,60 +355,32 @@ def review_page_count(archive, pages):
     return count
 
 
-def mixed_units(units):
-    """Suggest a subset only. A page count never authorizes a native import."""
-    long = sorted((n, pages) for n, pages in units if pages >= LONG_UNIT_PAGES)
-    short = sorted((n, pages) for n, pages in units if 0 < pages < LONG_UNIT_PAGES)
-    if not long or not short:
-        return None
-    numbers = [n for n, _ in long]
-    tail = [n for n, _ in short]
-    # Do not silently classify borderline, interleaved or discontinuous runs.
-    if (numbers != list(range(numbers[0], numbers[0]+len(numbers))) or tail[0] <= numbers[-1]+1
-            or max(p for _,p in short)*2 >= min(p for _,p in long)):
-        return {'uncertain': True}
-    return dict(first=numbers[0], last=numbers[-1], start=tail[0], end=tail[-1],
-                count=len(numbers), rest=len(tail), minimum=min(p for _,p in long),
-                maximum=max(p for _,p in short),
-                token=hashlib.sha256(json.dumps(sorted(units)).encode()).hexdigest())
-
-
-def manual_native_proposal(counts):
-    """Allow explicit cover verification for one borderline book inside a run."""
-    ordered = sorted(counts)
-    short = [n for n, pages in ordered if pages < LONG_UNIT_PAGES]
-    if (len(ordered) >= 5 and len(short) == 1 and 1 < short[0] < len(ordered)
-            and [n for n, _ in ordered] == list(range(1, len(ordered)+1))
-            and min(p for _, p in ordered) >= LONG_UNIT_PAGES * 0.9
-            and max(p for _, p in ordered) <= 2 * min(p for _, p in ordered)):
-        return None
-    return mixed_units(counts)
-
-
 def native_preview(database, row):
-    return manual_native_proposal(registered_counts(database, row) or [])
+    counts = registered_counts(database, row)
+    if counts is not None:
+        return manual_native_proposal(counts)
+    root, _ = chapter_retirement.roots()
+    scope = set(json.loads(row['scope']))
+    entries = []
+    for r in registered_chapters(database, row):
+        if r['manga_id'] != row['manga_id'] or r['chapter_id'] not in scope or r['retired']:
+            continue
+        path = root / r['folder'] / r['file']
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            return None
+        try:
+            stat = path.stat()
+            stamp = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+            entries.append((r['chapter_id'], r['number'], r['file'], archive_count(path,*stamp), stamp))
+        except (OSError, BadZipFile, ValueError):
+            return None
+    return explicit_native_proposal(entries) if {e[0] for e in entries} == scope else None
 
 
 @lru_cache(maxsize=4096)
 def archive_count(path, size, modified, inode):
     with ZipFile(path) as archive:
         return review_page_count(archive, chapter_retirement.pages_of(archive))
-
-
-def automatic_run(counts, previous):
-    if not counts or len(counts) > 100 or len({n for n,_ in counts}) != len(counts):
-        return False
-    if any(n < 1 or n > 9999 or pages <= 0 for n,pages in counts):
-        return False
-    proposal = mixed_units(counts)
-    if proposal and proposal.get('uncertain'):
-        return False
-    long = sorted((n,p) for n,p in counts if p >= LONG_UNIT_PAGES)
-    if not long or (not previous and len(long) < 3):
-        return False
-    numbers = sorted(previous) + [n for n,_ in long]
-    sizes = [p for _,p in long]
-    return numbers == list(range(1,len(numbers)+1)) and max(sizes) <= 2 * min(sizes)
 
 
 def registered_counts(database, row):
@@ -1473,6 +1447,13 @@ class Manager:
         if destination.parent != reading or destination.is_symlink() or (not automatic and native_volumes(self.database, row)):
             raise ValueError(_l('Destination de publication invalide ou tomes d’origine déjà importés.'))
         selected = eligible if automatic else set(json.loads(row['scope']))
+        token = (metadata or {}).get('mixed_token')
+        preview = native_preview(self.database, row) if token and not automatic and not recovered else None
+        mapping = (preview or {}).get('mapping', {})
+        if mapping:
+            if token != preview['token']:
+                raise ValueError(_l('Lot mixte détecté. Rouvrez la fiche et vérifiez les tomes proposés.'))
+            selected = set(mapping)
         if not 1 <= len(selected) <= 100:
             raise ValueError(_l('Sélectionnez entre 1 et 100 tomes d’origine par demande.'))
         catalogue = self.local_chapters(row['manga_id'])
@@ -1482,17 +1463,23 @@ class Manager:
         for chapter in catalogue:
             if chapter['id'] not in selected or chapter.get('isDownloaded') is not True:
                 continue
-            number = Decimal(str(chapter['chapterNumber']))
+            source_number = Decimal(str(chapter['chapterNumber']))
+            number = mapping.get(chapter['id'], source_number)
+            number = Decimal(number)
             if not number.is_finite() or not 1 <= number <= 9999 or number != int(number) or number in numbers:
                 raise ValueError(_l('Les entrées doivent porter des numéros de tome entiers et uniques.'))
             volume = int(number)
             matches = chapter_archive_matches(index, chapter, urls)
-            if len(matches) != 1 or chapter_file_number(matches[0].name) != number:
+            if len(matches) != 1 or chapter_file_number(matches[0].name) != source_number:
                 raise ValueError(f"{_l('Archive d’origine absente ou ambiguë pour le tome ')}{volume}.")
             source = matches[0]
+            if mapping and source.name != preview['filenames'][chapter['id']]:
+                raise ValueError(_l('Vérifiez les couvertures des tomes.'))
             with ZipFile(source) as archive:
                 pages = chapter_retirement.pages_of(archive)
                 estimate = review_page_count(archive, pages)
+                if mapping and estimate < LONG_UNIT_PAGES:
+                    raise ValueError(_l('Vérifiez les couvertures des tomes.'))
                 if automatic and estimate >= LONG_UNIT_PAGES:
                     if not 0.48 <= page_ratio(archive, pages, 0) <= 0.88:
                         raise ValueError(_l('Vérifiez les couvertures des tomes.'))
@@ -1508,7 +1495,10 @@ class Manager:
         if len(records) != len(selected):
             raise ValueError(_l('Tous les fichiers de la demande doivent être téléchargés et vérifiables.'))
         proposal = mixed_units(counts) if automatic or recovered else manual_native_proposal(counts)
-        token = (metadata or {}).get('mixed_token')
+        if mapping:
+            proposal = native_preview(self.database, row)
+            if not proposal or proposal.get('mapping') != mapping:
+                raise ValueError(_l('Lot mixte détecté. Rouvrez la fiche et vérifiez les tomes proposés.'))
         if proposal and proposal.get('uncertain'):
             raise ValueError(_l('Tailles hétérogènes. Vérifiez les fichiers avant tout import groupé.'))
         if not automatic and (proposal or token) and (not proposal or token != proposal['token'] or recovered):

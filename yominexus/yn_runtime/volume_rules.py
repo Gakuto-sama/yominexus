@@ -11,6 +11,25 @@ def label(value):
     return format(n.normalize(), 'f') if n is not None else None
 
 
+def ready_to_assemble(row, approved, policy_accepted):
+    """Same decision for the queue, status message and administration form."""
+    chapters = row.get('chapters') or []
+    return bool(chapters and len(row.get('units', [])) == len(chapters)
+                and not any(row.get(k) for k in ('unit_review','conflicts','missing','unknown_contents'))
+                and (approved or row.get('auto_ready') or policy_accepted))
+
+
+def published_contents_match(saved, row):
+    """Retired files are not missing. Keep explicitly recorded optional omissions."""
+    if not saved or saved.get('missing_chapters'):
+        return False
+    expected = row.get('chapters') or []
+    omitted = set(saved.get('omitted_fractions') or [])
+    if not all(number(n) is not None and number(n) % 1 for n in omitted):
+        return False
+    return bool(saved.get('chapters') and saved['chapters'] == [n for n in expected if n not in omitted])
+
+
 def separate_extras(row, reference, extras, enabled):
     """Leave internal decimal chapters standalone for an explicit, continuous table."""
     if (not enabled or row.get('gaps') or row.get('unnumbered_extra')
@@ -34,6 +53,21 @@ def associate_numberless_bonus(row, entries, chosen, assigned, allow_inference=F
     sources = {entry['manga_id'] for entry in principal}
     if len(sources) != 1:
         return False
+    position = row.get('bonus_position')
+    if allow_inference and position and 0 < position <= len(principal):
+        base = number(row['chapters'][position-1])
+        candidates = [n for n in entries if base < number(n) < base + 1]
+        if base == int(base) and len(candidates) == 1:
+            n = candidates[0]
+            entry = chosen.get(n)
+            if (n not in assigned and number(n) == base + number('0.5') and entry
+                    and entries[n] == [entry] and entry.get('manga_id') in sources
+                    and entry.get('unit') and entry.get('hint') == row['volume']
+                    and not entry.get('conflict') and not entry.get('volume_conflict')):
+                row['chapters'] = row['chapters'][:position] + [n] + row['chapters'][position:]
+                row.update(gaps=False, inferred_bonus=n)
+                assigned.add(n)
+                return True
     last = number(row['chapters'][-1])
     next_chapter = int(last) + 1
     kind = row.get('extra_kind', 'bonus')

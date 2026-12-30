@@ -14,6 +14,7 @@ from html import escape
 from zipfile import ZipFile, BadZipFile
 from xml.etree import ElementTree
 from yn_runtime.volume_rules import (label, separate_extras, associate_numberless_bonus,
+                                     ready_to_assemble, published_contents_match,
                                      reliable_reference, continuous_boundaries, unavailable_fraction,
                                      decimal_layout, edition_option)
 import tome_jobs
@@ -21,7 +22,7 @@ import chapter_retirement
 import work_identity
 from requests_manager import (review_page_count, LONG_UNIT_PAGES, related_series_requests, registered_chapters, series_target, native_volume_number,
                               downloaded_series_folder, chapter_archive_index, chapter_archive_matches,
-                              native_volumes, verified_volume_units)
+                              native_preview, native_volumes, verified_volume_units)
 from volume_workflow import number, display_volumes, chapter_ranges, unknown_volume
 
 
@@ -506,7 +507,7 @@ def compatible_edition(current, saved):
 def registered_contents(manager, item):
     """Recover stored plans and executed recipes for this exact series, without approving them."""
     wanted = {title_key(item['title']), title_key(series_target(manager.database,item))}
-    choices, references = {}, set()
+    choices, references, omissions = {}, set(), {}
     def add(volume, chapters, reference):
         v = label(volume)
         nums = sorted({n for value in chapters if (n := label(value)) is not None},key=number)
@@ -530,6 +531,8 @@ def registered_contents(manager, item):
                         and title_key(recipe.get('reading_series') or recipe.get('title','')) in wanted
                         and compatible_edition(item.get('edition'), recipe.get('edition'))):
                     add(recipe['volume'],recipe['chapters']+recipe.get('missing_chapters',[]),' ; '.join(recipe.get('sources',[])))
+                    if recipe.get('omitted_fractions') and not recipe.get('missing_chapters'):
+                        omissions[label(recipe['volume'])] = recipe['omitted_fractions']
     if not choices:
         return [], {}, ''
     rows = []
@@ -538,6 +541,8 @@ def registered_contents(manager, item):
         if len(variants) != 1:
             continue
         rows.append(dict(volume=v,chapters=list(next(iter(variants))),origin='reference',closed=False,conflicts=[],gaps=False))
+        if v in omissions:
+            rows[-1]['omitted_fractions'] = omissions[v]
     identity = hashlib.sha256(json.dumps(sorted((r['volume'],r['chapters']) for r in rows)).encode()).hexdigest()
     return (rows, {'id': 'saved:' + identity, 'name': _l('Sommaires enregistrés'), 'references': sorted(references)}, _l('Sommaires enregistrés retrouvés ; vérifiez l’édition avant validation.'))
 
@@ -671,6 +676,12 @@ def prepare(manager, item, force=False):
             if review and all('pages' in check for check in review):
                 plan['long_units'] = review
                 plan['detail'] = _l('Fichiers longs détectés avant découpage. Vérifiez les tomes déjà complets dans la fiche.')
+                if (item.get('kind') == 'manga' and item.get('state') == 'downloaded'
+                        and len(review) < len(units) and len(selected_ids) <= 100
+                        and (native_preview(manager.database, item) or {}).get('mapping')
+                        and not tome_jobs.series_jobs(manager.settings, manager.database, item['id'])):
+                    # Preserve the manual confirmation path before any chapter job starts.
+                    return save(manager, item, plan)
                 if len(review) == len(units):
                     plan['native_candidates'] = len(units)
                     if any(c['estimated_pages'] > c['pages'] for c in review):
@@ -720,7 +731,7 @@ def prepare(manager, item, force=False):
                 saved_by_volume = {r['volume']: r for r in saved_rows}
                 for candidate in external:
                     old = saved_by_volume.get(candidate['volume'])
-                    if old and old['chapters'] != candidate['chapters']:
+                    if old and not published_contents_match(old, candidate):
                         candidate['conflicts'].append(_l('Sommaire enregistré différent'))
                     elif not old:
                         candidate['conflicts'].extend(sorted(saved_chapters.intersection(candidate['chapters']), key=number))
@@ -999,11 +1010,9 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
         with manager.db() as db:
             approved = bool(db.execute('SELECT 1 FROM settings WHERE id=?', ('volume-auto-approved:' + row['fingerprint'],)).fetchone())
         policy_accepted = accepts_unconfirmed_edition(settings, plan, row)
-        if row['conflicts'] or row['missing'] or not (approved or row['auto_ready'] or policy_accepted):
+        if not ready_to_assemble(row, approved, policy_accepted):
             continue
         units = row['units']
-        if len(units) != len(row['chapters']):
-            continue
         if not checked_live_queue:
             live = manager.download_status()
             if live is None:
@@ -1052,8 +1061,8 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
     if any(state == 'error' for _, _, state, _ in jobs):
         return _l('Un assemblage est à vérifier dans l’historique ; aucune relance automatique.')
     pending = [r for r in plan.get('volumes', []) if r['volume'] not in existing]
-    review = [r['volume'] for r in pending if not r['missing'] and not r['conflicts'] and not (
-        r['approved'] or r['auto_ready'] or accepts_unconfirmed_edition(settings,plan,r))]
+    review = [r['volume'] for r in pending if not r['missing'] and not r['conflicts']
+              and not ready_to_assemble(r, r['approved'], accepts_unconfirmed_edition(settings,plan,r))]
     if review:
         return _l('Tome(s) ') + ', '.join(review) + _l(' : chapitres présents ; validation manuelle du sommaire nécessaire. Édition à vérifier.')
     if any(r['conflicts'] for r in pending):
@@ -1061,8 +1070,6 @@ def process(settings, manager, item, graph, *, queue_snapshot=None):
     if any(r['missing'] for r in pending):
         complete=sum(state=='done' for _,_,state,_ in jobs)
         return (f"{complete}{_l(' tome(s) disponible(s) ; autres tomes incomplets.')}" if complete else _l('Sommaires prêts ; chapitres ou archives manquants.'))
-    if any(not (r['approved'] or r['auto_ready'] or accepts_unconfirmed_edition(settings,plan,r)) for r in pending):
-        return _l('Sommaires préparés : validation manuelle nécessaire dans la fiche.')
     return _l('Tomes déjà pris en charge.') if existing else plan.get('detail') or _l('Aucun découpage de tome exploitable.')
 
 
@@ -1129,16 +1136,23 @@ def panel(manager, item, csrf, show_volumes=True):
                      and result.get('jellyfin_item') and recipe.get('chapters')
                      and [c['label'] for c in result.get('chapters', [])] == recipe['chapters']} if show_volumes else {}
         for row in (display_volumes(plan.get('volumes', [])) if show_volumes else []):
+            if row['volume'] in plan.get('native_volumes', []):
+                body += '<p><strong>' + _l('Tome ') + esc(row['volume']) + '</strong> · ' + _l('Tomes d’origine importés sans assemblage.') + '</p>'
+                continue
             saved = published.get(row['volume'])
-            if saved and saved['chapters'] == row.get('chapters') and not row.get('conflicts'):
+            if published_contents_match(saved, row):
                 body += '<p><strong>' + _l('Tome ') + esc(row['volume']) + '</strong> · ' + _l('Disponible dans Jellyfin') + ' · ' + esc(chapter_ranges(saved['chapters'])) + '</p>'
+                if row.get('conflicts'):
+                    body += '<p>' + esc(' · '.join(map(str,row['conflicts']))) + '</p>'
+                if saved.get('omitted_fractions'):
+                    body += '<p>' + _l('Exclus de cette édition après validation : ') + esc(', '.join(saved['omitted_fractions'])) + '</p>'
                 continue
             if row.get('unknown_contents'):
                 body += unknown_volume(item, row['volume'], plan.get('reference',{}).get('id',''), csrf)
                 continue
             policy_accepted = accepts_unconfirmed_edition(manager.settings,plan,row)
             reference = row.get('reference',plan.get('reference',{}))
-            ready = (row['approved'] or row['auto_ready'] or policy_accepted) and not row.get('unit_review')
+            ready = ready_to_assemble(row, row['approved'], policy_accepted)
             tone = 'review' if row.get('unit_review') else 'conflict' if row['conflicts'] else 'missing' if row['missing'] else 'ready' if ready else 'review'
             state = (_l('Bloqué · nature des unités à vérifier') if row.get('unit_review') else _l('Bloqué · conflit de numérotation') if row['conflicts'] else _l('Incomplet · assemblage bloqué') if row['missing'] else _l('Bonus à identifier') if row.get('bonus_unidentified') else _l('Complet · prêt pour l’assemblage') if ready else _l('Chapitres présents · édition à confirmer'))
             body += f"""<details class="mm-inline-volume mm-tome-{tone}{_l('"><summary><strong>Tome ')}{esc(row['volume'])}</strong><span>{esc(state)} · {len(row['chapters']) - len(row['missing'])} / {len(row['chapters'])}{_l(' chapitres présents</span></summary><div class="mm-inline-volume-content">')}"""
