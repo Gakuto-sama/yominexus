@@ -157,3 +157,41 @@ class MixedTests(unittest.TestCase):
             self.assertFalse(m._remaining_native_ids(row,[('key',recipe,'running',result)]))
             recipe['volume']=3
             self.assertFalse(m._remaining_native_ids(row,jobs))
+
+    def test_decimal_native_approval(self):
+        f=fixtures.WorkflowTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        m=f.manager
+        group=f.create(chapters=[1,2,3])['requestId']
+        with m.db() as db:
+            db.execute("UPDATE mm_requests SET approval='manual',state='downloaded' WHERE id=?",(group,))
+        item=m.accessible(group,f.admin)
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sources,reading=root/'mangas',root/'lecture'
+        folder=sources/item['source_name']/item['title']
+        folder.mkdir(parents=True)
+        reading.mkdir()
+        catalog=[]
+        for i,(n,count) in enumerate([(0.9,120),(0.901,140),(69,23)],1):
+            title=f'Chapitre {n}' + ({1:' - Vol.2',2:' - Vol.1'}.get(i,''))
+            catalog.append(dict(id=i,name=title,chapterNumber=n,isDownloaded=True))
+            with ZipFile(folder/(title+'.cbz'),'w') as archive:
+                for p in range(count):
+                    archive.writestr(f'{p}.png', b'page')
+        m.settings['assembly']={'enabled':True}
+        self.enterContext(patch.dict(os.environ, MANGA_PUBLICATION_ROOT=str(root),
+            MANGA_ASSEMBLY_SOURCES=str(sources),MANGA_ASSEMBLY_OUTPUT=str(reading)))
+        self.enterContext(patch.object(m,'local_chapters',return_value=catalog))
+        m.publish_manga(item,sources,reading)
+
+        proposal = rm.native_preview(m.database,item)
+        self.assertEqual(proposal['mapping'],{1:2,2:1})
+        self.assertIsNone(rm.registered_counts(m.database,item))
+        with self.assertRaises(ValueError):
+            m.confirm_native_volume_batch(item,'yes',{'mixed_token':'stale'})
+        m.confirm_native_volume_batch(item,'yes',{'mixed_token':proposal['token']})
+        m.publish_manga(item,sources,reading)
+        self.assertEqual(rm.native_volumes(m.database,item),[1,2])
+        self.assertTrue((reading/item['title']/'Tome 1.cbz').samefile(folder/'Chapitre 0.901 - Vol.1.cbz'))
+        self.assertTrue((reading/item['title']/'Chapitre 69.cbz').is_file())

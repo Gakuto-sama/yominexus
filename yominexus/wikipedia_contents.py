@@ -84,11 +84,11 @@ class Tables(HTMLParser):
             if not match and self.row is not None and not self.ordered:
                 heading = ' '.join(' '.join(self.row['text']).split())
                 if re.match(r'^Liste des chapitres\s*:', heading, re.I):
-                    match = re.match(r'^(\d{1,4})\.\s+\S', text)
+                    match = re.match(r'^Chapitre\s+(\d{1,4})\s*:\s*\S', text, re.I) or re.match(r'^(\d{1,4})\.\s+\S', text)
             if match and self.row is not None:
                 self.row['explicit'].append(int(match[1]))
                 self.list_number = int(match[1])
-                text = re.sub(r'^\d+\.\s*','',text)
+                text = re.sub(r'^(?:Chapitre\s+\d+\s*:|\d+\.)\s*','',text,flags=re.I)
             if self.list_number is not None and self.row is not None:
                 title = text.split(' (',1)[0].strip('"“” ')
                 if title:
@@ -145,6 +145,9 @@ def parse(document):
             if row.get('extra_kind'):
                 result[-1]['extra_kind'] = (row['extra_kind'] if row['extra_position'] == len(numbers)
                                             and not row['numbers'] else 'ambiguous')
+                if (row['extra_kind'] == 'bonus' and not row['numbers']
+                        and row['unnumbered_extra'] == 1 and 0 < row['extra_position'] <= len(numbers)):
+                    result[-1]['bonus_position'] = row['extra_position']
             current = None
         elif current is None and result and not header and row['paragraphs']:
             result[-1]['summary'] = '\n\n'.join(filter(None,[result[-1].get('summary',''),*row['paragraphs']]))[:5000]
@@ -206,7 +209,51 @@ def article_name(identity, language):
     return next(iter(pages)) if len(pages) == 1 else ''
 
 
+# Cross-references identify a work and section, never hard-code chapter ranges.
+MANGA_SECTIONS = {
+    'bd6d0982-0091-4945-ad70-c028ed3c0917': (15499446, 'Mushoku Tensei', 'Jobless Reincarnation'),
+}
+
+
+def manga_subsection(title, identity):
+    match = MANGA_SECTIONS.get(identity.get('mangadex'))
+    if not match:
+        return None
+    page_id, work, subtitle = match
+    if canonical(title) not in {canonical(work), canonical(work + ': ' + subtitle)}:
+        return None
+    page = fetch(dict(action='parse', pageid=page_id, prop='sections'), 'fr')['parse']
+    if page['pageid'] != page_id or page['title'] != 'Liste des chapitres de ' + work:
+        return None
+    parent, candidates = '', []
+    for section in page['sections']:
+        heading = canonical(unescape(re.sub(r'<[^>]+>', '', section['line'])))
+        level = int(section['level'])
+        if level <= 2:
+            parent = heading
+        elif level == 3 and parent == 'listedesmangas' and heading == canonical(work):
+            candidates.append(section)
+    if len(candidates) != 1:
+        return None
+    section = candidates[0]
+    data = fetch(dict(action='parse', pageid=page_id, section=section['index'], prop='text'), 'fr')['parse']
+    if data['pageid'] != page_id or data['title'] != page['title']:
+        return None
+    rows = parse(data['text']['*'])
+    for row in rows:
+        row['summary_language'] = 'fr'
+    ref = dict(id='wikipedia:fr:' + str(page_id), name='Wikipédia', language='fr',
+               origin='chapter_table', matched_title=title,
+               url='https://fr.wikipedia.org/wiki/' + quote(page['title'].replace(' ', '_'))
+                   + '#' + quote(section['anchor']))
+    return dict(rows=rows, reference=ref, detail='Sommaires Wikipédia récupérés ; édition et numérotation à valider.')
+
+
 def article(title, identity, lang):
+    if lang == 'fr':
+        selected = manga_subsection(title, identity)
+        if selected:
+            return selected
     # Only use exact manga pages or catalogue links confirmed by a translated title.
     linked = article_name(identity, lang)
     names = [title + ' (manga)', title]

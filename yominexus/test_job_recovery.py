@@ -40,6 +40,15 @@ class JobRecoveryTests(unittest.TestCase):
         self.assertEqual(self.tick(self.settings, request)[0], 'indexing')
         request.assert_called_once()
 
+    def test_waiting_for_komga_yields_to_another_job(self):
+        with self.database() as db:
+            db.execute("UPDATE mm_tome_jobs SET updated='2000-01-01'")
+            db.execute("""INSERT INTO mm_tome_jobs(id,request_id,recipe,state,result,updated)
+                          SELECT 'next',2,recipe,state,result,'2001-01-01' FROM mm_tome_jobs""")
+        self.tick(self.settings, Mock(return_value={'content': [], 'last': True}))
+        with self.database() as db:
+            self.assertEqual(db.execute('SELECT id FROM mm_tome_jobs ORDER BY updated,id LIMIT 1').fetchone()[0], 'next')
+
     def test_real_destination_changes_still_block_before_network_calls(self):
         for section, field in [('assembly', 'komga_library'), ('assembly', 'jellyfin_root'),
                                ('assembly', 'future_destination'), ('komga', 'url'),

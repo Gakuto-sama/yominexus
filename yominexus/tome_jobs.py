@@ -17,6 +17,7 @@ from urllib.error import HTTPError
 import volume_builder
 import chapter_retirement
 import tome_description
+from requests_manager import LONG_UNIT_PAGES, review_page_count
 from requests_manager import chapter_file_number, downloaded_series_folder, native_volume_number, reading_series_name, registered_chapters, series_target, verified_volume_units
 
 
@@ -179,7 +180,7 @@ def inputs(recipe, settings, graph, database=None):
                 images=[i for i in archive.infolist() if not i.is_dir() and Path(i.filename).suffix.lower() in volume_builder.IMAGES]
                 if not images or len(images)>10000 or sum(i.file_size for i in images)>2*1024**3:
                     raise ValueError('Archive vide ou trop volumineuse.')
-                if len(images) >= 120:
+                if review_page_count(archive, chapter_retirement.pages_of(archive)) >= LONG_UNIT_PAGES:
                     raise ValueError(_l('Nature de l’unité à vérifier : ') + filename + ' contient ' + str(len(images)) + _l(' images. Un tome d’origine doit être confirmé puis publié sans réassemblage.'))
                 for image in images:
                     if not 0 < image.file_size <= 64*1024**2:
@@ -869,32 +870,6 @@ def curate_catalog(settings, database, request, dry_run=False):
         record('blocked', str(error)[:300] if isinstance(error, ValueError) else _l('Vérification impossible · nettoyage suspendu.'), plan)
 
 
-def retire_covered_links(output, source_signatures, journal):
-    """Move verified chapter links out of the scanned series, reversibly."""
-    archive = Path(journal).resolve()
-    if archive.is_relative_to(output.parent.parent.resolve()):
-        raise ValueError(_l('La sauvegarde des liens doit être hors du dossier scanné.'))
-    archive.mkdir(parents=True, exist_ok=True)
-    signatures = {tuple(signature) for signature in source_signatures}
-    moved = []
-    for path in output.parent.glob('*.cbz'):
-        if path == output or path.is_symlink() or tuple(volume_builder.sig(path)) not in signatures:
-            continue
-        if path.stat().st_nlink < 2 or (archive / path.name).exists():
-            raise ValueError(_l('Le lien de chapitre ne peut pas être archivé en toute sécurité.'))
-        moved.append(path)
-    try:
-        for path in moved:
-            path.rename(archive / path.name)
-    except OSError:
-        for path in moved:
-            saved = archive / path.name
-            if saved.exists():
-                saved.rename(path)
-        raise
-    return sorted(path.name for path in archive.iterdir() if tuple(volume_builder.sig(path)) in signatures)
-
-
 def jellyfin_books_at_path(jellyfin, library, expected, request):
     from urllib.parse import urlencode
     matches = []
@@ -966,6 +941,7 @@ def _tick(settings, database, graph, request, upload_image, *, request_id=None):
             else:
                 raise ValueError(_l('Catalogue trop volumineux pour cette recherche. Réduisez la bibliothèque de destination.'))
             if not books or books[0].get('media',{}).get('status') != 'READY':
+                update(database, job, state, result, _l('Indexation Komga'))
                 return
             book=books[0]
             if book.get('media',{}).get('pagesCount') != result['totalPages']:
@@ -1049,7 +1025,9 @@ def _tick(settings, database, graph, request, upload_image, *, request_id=None):
                 result['jellyfin_scan']=True;update(database,job,'jellyfin',result);return
             expected=cfg.get('jellyfin_root','/media/assembled').rstrip('/')+'/'+str(relative)
             books=jellyfin_books_at_path(jellyfin,cfg['jellyfin_library'],expected,request)
-            if len(books)!=1:return
+            if len(books)!=1:
+                update(database, job, state, result, _l('Import Jellyfin'))
+                return
             item=jellyfin_item(jellyfin,request,books[0]['Id'])
             label = f"{jellyfin_volume_term(settings, request)} {recipe['volume']}"
             item['ForcedSortName'] = reading_sort(min(Decimal(str(n)) for n in recipe['chapters']), label, True)
