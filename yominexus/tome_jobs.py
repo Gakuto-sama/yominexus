@@ -103,6 +103,16 @@ def set_jellyfin_volume_title(item, series, label):
     return True
 
 
+def renamed_archive(root, title, unit, reading, number):
+    """Only trust a renamed download when the existing reading link proves identity."""
+    folder = downloaded_series_folder(root, unit['source'], title)
+    if reading.is_symlink() or not reading.is_file():
+        return None
+    candidates = [p for p in folder.iterdir() if chapter_file_number(p.name) == Decimal(str(number))
+                  and not p.is_symlink() and p.is_file() and p.samefile(reading)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def inputs(recipe, settings, graph, database=None):
     import work_identity
     work_identity.validate(work_identity.source_ids(settings['suwayomi'], graph,
@@ -136,6 +146,30 @@ def inputs(recipe, settings, graph, database=None):
         unit_folder = root / unit.get('folder', recipe['folder'])
         raw_path = unit_folder / filename
         path = raw_path.resolve()
+        if (database and not raw_path.exists() and not raw_path.is_symlink()
+                and unit_folder.resolve().is_relative_to(root) and unit.get('source')
+                and unit.get('chapter_id') and recipe.get('reading_series')):
+            with closing(database()) as db:
+                db.row_factory = sqlite3.Row
+                rows = db.execute('SELECT * FROM mm_chapter_files WHERE server=? AND series=?',
+                                  (recipe['server'], recipe['reading_series'])).fetchall()
+            records = [r for r in rows
+                       if not r['retired'] and r['manga_id'] == manga_id
+                       and r['chapter_id'] == unit['chapter_id'] and r['file'] == filename
+                       and r['folder'] == unit.get('folder') and r['source'] == unit['source']]
+            if len(records) == 1:
+                output = Path(os.environ.get('MANGA_ASSEMBLY_OUTPUT','/assembled')).resolve()
+                reading = output / recipe['reading_series'] / records[0]['link_name']
+                if reading.resolve().is_relative_to(output):
+                    title = graph(settings['suwayomi'], 'query CurrentTitle($id:Int!){manga(id:$id){title}}',
+                                  {'id':manga_id})['manga']['title']
+                    recovered = renamed_archive(root, title, unit, reading, number)
+                    if recovered:
+                        raw_path, unit_folder, path = recovered, recovered.parent, recovered.resolve()
+                        unit = dict(unit, file=recovered.name, folder=str(unit_folder.relative_to(root)),
+                                    link_name=records[0]['link_name'])
+                        recipe['source_units'] = [unit if Decimal(str(u['number'])) == Decimal(str(number))
+                                                  else u for u in recipe['source_units']]
         if raw_path.is_symlink() or not unit_folder.resolve().is_relative_to(root) or not path.is_relative_to(unit_folder.resolve()) or not path.is_file():
             raise ValueError(_l('Archive importée introuvable : ') + str(number))
         if time.time() - path.stat().st_mtime < 600:
@@ -861,12 +895,29 @@ def retire_covered_links(output, source_signatures, journal):
     return sorted(path.name for path in archive.iterdir() if tuple(volume_builder.sig(path)) in signatures)
 
 
-def _tick(settings, database, graph, request, upload_image):
+def jellyfin_books_at_path(jellyfin, library, expected, request):
+    from urllib.parse import urlencode
+    matches = []
+    offset = 0
+    while True:
+        params = dict(ParentId=library, Recursive='true', IncludeItemTypes='Book',
+                      Fields='Path,ProviderIds', Limit=1000, StartIndex=offset)
+        data = request(jellyfin, 'Items?' + urlencode(params), jellyfin_token=jellyfin['secret'])
+        batch = data.get('Items', [])
+        matches.extend(book for book in batch if book.get('Path') == expected)
+        offset += len(batch)
+        if offset >= data.get('TotalRecordCount', offset) or len(matches) > 1:
+            return matches
+        if not batch:
+            return []
+
+
+def _tick(settings, database, graph, request, upload_image, *, request_id=None):
     initialize(database)
     if not settings.get('assembly', {}).get('enabled'):
         return
     with closing(database()) as db, db:
-        row = db.execute("SELECT id,recipe,state,result FROM mm_tome_jobs WHERE state NOT IN ('done','error') ORDER BY updated,id LIMIT 1").fetchone()
+        row = db.execute("SELECT id,recipe,state,result FROM mm_tome_jobs WHERE state NOT IN ('done','error') AND (? IS NULL OR request_id=?) ORDER BY updated,id LIMIT 1", (request_id,request_id)).fetchone()
     if not row:
         return
     job,raw,state,raw_result = row
@@ -886,6 +937,11 @@ def _tick(settings, database, graph, request, upload_image):
             raise ValueError(_l('Sortie hors du dossier autorisé.'))
         if state == 'queued':
             files,ids = inputs(recipe,settings,graph,database)
+            if recipe != json.loads(raw):
+                with closing(database()) as db, db:
+                    if db.execute("UPDATE mm_tome_jobs SET recipe=? WHERE id=? AND recipe=? AND state='queued'",
+                                  (json.dumps(recipe),job,raw)).rowcount != 1:
+                        return
             if output.exists():
                 raise ValueError(_l('Une archive existe déjà sans journal confirmé. Aucun écrasement.'))
             output.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
@@ -991,10 +1047,8 @@ def _tick(settings, database, graph, request, upload_image):
             if not result.get('jellyfin_scan'):
                 request(jellyfin,'Library/Refresh',method='POST',jellyfin_token=token)
                 result['jellyfin_scan']=True;update(database,job,'jellyfin',result);return
-            from urllib.parse import urlencode
-            data=request(jellyfin,'Items?'+urlencode({'ParentId':cfg['jellyfin_library'],'Recursive':'true','IncludeItemTypes':'Book','Fields':'Path,ProviderIds','Limit':1000}),jellyfin_token=token)
             expected=cfg.get('jellyfin_root','/media/assembled').rstrip('/')+'/'+str(relative)
-            books=[b for b in data.get('Items',[]) if b.get('Path')==expected]
+            books=jellyfin_books_at_path(jellyfin,cfg['jellyfin_library'],expected,request)
             if len(books)!=1:return
             item=jellyfin_item(jellyfin,request,books[0]['Id'])
             label = f"{jellyfin_volume_term(settings, request)} {recipe['volume']}"
